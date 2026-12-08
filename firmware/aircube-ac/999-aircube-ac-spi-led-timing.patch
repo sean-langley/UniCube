@@ -1,0 +1,24 @@
+--- a/drivers/spi/spi-gpio.c
++++ b/drivers/spi/spi-gpio.c
+@@ -5,6 +5,8 @@
+  * Copyright (C) 2006,2008 David Brownell
+  * Copyright (C) 2017 Linus Walleij
+  */
++#include <linux/of.h>
++#include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/kernel.h>
+ #include <linux/mod_devicetable.h>
+@@ -113,7 +115,11 @@
+  * reaching even one Mbit/sec (except when we can inline bitops), so for now
+  * we'll just assume we never need additional per-bit slowdowns.
+  */
+-#define spidelay(nsecs)	do {} while (0)
++/* The airCube LED controller needs the stock 5 us half-period. */
++#define spidelay(nsecs) do { \
++	if (of_device_is_compatible(spi->dev.of_node, "ubnt,acb-spi-led")) \
++		udelay(5); \
++} while (0)
+ 
+ #include "spi-bitbang-txrx.h"
+ 

@@ -1,0 +1,11 @@
+/etc/unicube/session
+/etc/unicube/managed-baseline
+/etc/unicube/managed-baseline.mgmt
+/etc/unicube-isolated-wlan/wlan
+/etc/unicube/native-pilot/
+/etc/init.d/unicube-native-pilot
+/etc/rc.d/S96unicube-native-pilot
+/etc/rc.d/K10unicube-native-pilot
+/etc/unicube/wireless-cutover/
+/etc/unicube/management/mgmt-static.batch
+/etc/unicube/management/mgmt-dhcp.batch

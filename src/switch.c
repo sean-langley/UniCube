@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "switch.h"
+#include "netstats.h"
+
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <ifaddrs.h>
+#include <json-c/json.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+struct switch_port {
+    const char *command, *name, *interface;
+    unsigned hardware_port, speed;
+    bool up, full_duplex, uplink;
+    struct json_object *learned;
+};
+
+bool uc_aircube_ac(void)
+{
+    FILE *input = fopen("/tmp/sysinfo/board_name", "r");
+    if (!input)
+        return false;
+    char board[64];
+    bool match = fgets(board, sizeof(board), input) &&
+                 !strcmp(board, "ubnt,aircube-ac\n");
+    fclose(input);
+    return match;
+}
+
+static void read_link(struct switch_port *port)
+{
+    FILE *pipe = popen(port->command, "r");
+    if (!pipe)
+        return;
+    char line[160];
+    if (fgets(line, sizeof(line), pipe)) {
+        const char *speed = strstr(line, "speed:");
+        unsigned value = 0;
+        port->up = strstr(line, "link:up") != NULL;
+        port->full_duplex = port->up && strstr(line, "full-duplex") != NULL;
+        if (port->up && speed && sscanf(speed, "speed:%u", &value) == 1 &&
+            (value == 10 || value == 100 || value == 1000))
+            port->speed = value;
+    }
+    pclose(pipe);
+}
+
+static bool unicast_mac(char *address)
+{
+    if (strlen(address) != 17 || !strcmp(address, "00:00:00:00:00:00"))
+        return false;
+    for (size_t i = 0; i < 17; i++) {
+        unsigned char c = (unsigned char)address[i];
+        if (i % 3 == 2 ? c != ':' : !isxdigit(c))
+            return false;
+        address[i] = (char)tolower(c);
+    }
+    return strchr("02468ace", address[1]) != NULL;
+}
+
+static void read_learned(struct switch_port *ports, size_t count, const char *self)
+{
+    FILE *pipe = popen("/sbin/swconfig dev switch0 get arl_table", "r");
+    if (!pipe)
+        return;
+    char line[128], address[18];
+    while (fgets(line, sizeof(line), pipe)) {
+        unsigned hardware;
+        if (sscanf(line, "Port %u: MAC %17s", &hardware, address) != 2 ||
+            !unicast_mac(address) || !strcasecmp(address, self))
+            continue;
+        for (size_t i = 0; i < count; i++) {
+            struct switch_port *port = &ports[i];
+            if (port->hardware_port != hardware || !port->up || port->uplink ||
+                !port->learned || json_object_array_length(port->learned) >= 32)
+                continue;
+            struct json_object *row = json_object_new_object();
+            if (!row)
+                continue;
+            json_object_object_add(row, "mac", json_object_new_string(address));
+            json_object_object_add(row, "vlan", json_object_new_int(1));
+            json_object_object_add(row, "age", json_object_new_int(0));
+            json_object_object_add(row, "static", json_object_new_boolean(false));
+            json_object_array_add(port->learned, row);
+        }
+    }
+    pclose(pipe);
+}
+
+static bool reference_vlan(void)
+{
+    FILE *pipe = popen("/sbin/swconfig dev switch0 vlan 1 get ports", "r");
+    if (!pipe)
+        return false;
+    char line[128], tail;
+    unsigned cpu, uplink, first, second;
+    bool match = fgets(line, sizeof(line), pipe) &&
+                 sscanf(line, "%ut %u %u %u %c", &cpu, &uplink, &first,
+                        &second, &tail) == 4 && cpu == 0 &&
+                 uplink == 2 && first == 3 && second == 5;
+    return pclose(pipe) == 0 && match;
+}
+
+static void add_netmask(struct json_object *row, const char *ip)
+{
+    struct in_addr expected;
+    struct ifaddrs *interfaces = NULL;
+    if (inet_pton(AF_INET, ip, &expected) != 1 || getifaddrs(&interfaces))
+        return;
+    for (const struct ifaddrs *it = interfaces; it; it = it->ifa_next) {
+        if (!it->ifa_addr || !it->ifa_netmask || it->ifa_addr->sa_family != AF_INET)
+            continue;
+        const struct sockaddr_in *address = (const struct sockaddr_in *)it->ifa_addr;
+        const struct sockaddr_in *mask = (const struct sockaddr_in *)it->ifa_netmask;
+        if (address->sin_addr.s_addr == expected.s_addr) {
+            char result[INET_ADDRSTRLEN];
+            if (inet_ntop(AF_INET, &mask->sin_addr, result, sizeof(result)))
+                json_object_object_add(row, "netmask", json_object_new_string(result));
+            break;
+        }
+    }
+    freeifaddrs(interfaces);
+}
+
+void uc_lab_switch(struct json_object *root, const char *mac, const char *ip)
+{
+    if (!reference_vlan())
+        return;
+
+    /* Reference AP wiring: VLAN 1 on ports 2, 3 and 5; port 2 is the
+     * designated uplink. UniFi AC-IW numbers its uplink last. */
+    struct switch_port ports[] = {
+        { .command = "/sbin/swconfig dev switch0 port 3 get link",
+          .name = "Port 1", .interface = "swp3", .hardware_port = 3 },
+        { .command = "/sbin/swconfig dev switch0 port 5 get link",
+          .name = "Port 2", .interface = "swp5", .hardware_port = 5 },
+        { .command = "/sbin/swconfig dev switch0 port 2 get link",
+          .name = "Uplink", .interface = "eth0", .hardware_port = 2, .uplink = true },
+    };
+    const size_t count = sizeof(ports) / sizeof(ports[0]);
+    struct json_object *rows = json_object_new_array();
+    struct json_object *interfaces = json_object_new_array();
+    struct json_object *up = json_object_new_object();
+    if (!rows || !interfaces || !up) {
+        json_object_put(rows);
+        json_object_put(interfaces);
+        json_object_put(up);
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        read_link(&ports[i]);
+        if (!ports[i].uplink)
+            ports[i].learned = json_object_new_array();
+    }
+    read_learned(ports, count, mac);
+    for (size_t i = 0; i < count; i++) {
+        struct switch_port *port = &ports[i];
+        struct json_object *row = json_object_new_object();
+        if (!row) {
+            json_object_put(port->learned);
+            continue;
+        }
+        json_object_object_add(row, "port_idx", json_object_new_int((int)i + 1));
+        json_object_object_add(row, "name", json_object_new_string(port->name));
+        json_object_object_add(row, "ifname", json_object_new_string(port->interface));
+        json_object_object_add(row, "media", json_object_new_string("GE"));
+        json_object_object_add(row, "enable", json_object_new_boolean(true));
+        json_object_object_add(row, "op_mode", json_object_new_string("switch"));
+        json_object_object_add(row, "autoneg", json_object_new_boolean(true));
+        json_object_object_add(row, "up", json_object_new_boolean(port->up));
+        json_object_object_add(row, "speed", json_object_new_int((int)port->speed));
+        json_object_object_add(row, "full_duplex", json_object_new_boolean(port->full_duplex));
+        json_object_object_add(row, "is_uplink", json_object_new_boolean(port->uplink && port->up));
+        if (port->uplink)
+            json_object_object_add(row, "attr_no_edit", json_object_new_boolean(true));
+        json_object_object_add(row, "poe_caps", json_object_new_int(0));
+        json_object_object_add(row, "port_poe", json_object_new_boolean(false));
+        /* UniFi's capability mask for 10/100/1000 Mb/s with autonegotiation. */
+        json_object_object_add(row, "speed_caps", json_object_new_int(1048623));
+        if (port->learned)
+            json_object_object_add(row, "mac_table", port->learned);
+        json_object_array_add(rows, row);
+    }
+    json_object_object_add(up, "name", json_object_new_string("eth0"));
+    json_object_object_add(up, "mac", json_object_new_string(mac));
+    json_object_object_add(up, "ip", json_object_new_string(ip));
+    add_netmask(up, ip);
+    uc_netstats(up, "eth0");
+    json_object_object_add(up, "up", json_object_new_boolean(ports[2].up));
+    json_object_object_add(up, "speed", json_object_new_int((int)ports[2].speed));
+    json_object_object_add(up, "full_duplex", json_object_new_boolean(ports[2].full_duplex));
+    json_object_object_add(up, "num_port", json_object_new_int((int)count));
+    json_object_array_add(interfaces, up);
+    json_object_object_add(root, "if_table", interfaces);
+    json_object_object_add(root, "port_table", rows);
+    json_object_object_add(root, "uplink", json_object_new_string("eth0"));
+    json_object_object_add(root, "has_eth1", json_object_new_boolean(true));
+}

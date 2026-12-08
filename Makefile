@@ -1,0 +1,15 @@
+CC ?= cc
+CFLAGS ?= -Os -g
+WARNINGS = -std=c11 -Wall -Wextra -Werror
+CPPFLAGS += -D_GNU_SOURCE
+LDLIBS += -lmbedcrypto -ljson-c -lz
+SOURCES = src/agent.c src/http.c src/wire.c src/wlan.c src/switch.c src/radio.c src/netstats.c
+HEADERS = src/http.h src/wire.h src/wlan.h src/switch.h src/radio.h src/netstats.h
+
+unicube: $(SOURCES) $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -o $@ $(SOURCES) $(LDLIBS)
+
+clean:
+	rm -f unicube
+
+.PHONY: clean

@@ -1,0 +1,47 @@
+diff --git a/target/linux/ath79/config-6.12 b/target/linux/ath79/config-6.12
+index 7bf2204..72b4c9e 100644
+--- a/target/linux/ath79/config-6.12
++++ b/target/linux/ath79/config-6.12
+@@ -100,6 +100,7 @@ CONFIG_IRQ_FORCED_THREADING=y
+ CONFIG_IRQ_MIPS_CPU=y
+ CONFIG_IRQ_WORK=y
+ CONFIG_LEDS_GPIO=y
++CONFIG_LEDS_SPI_BYTE=y
+ # CONFIG_LEDS_RESET is not set
+ CONFIG_LIBFDT=y
+ CONFIG_LOCK_DEBUGGING_SUPPORT=y
+diff --git a/target/linux/ath79/dts/ar9342_ubnt_aircube-ac.dts b/target/linux/ath79/dts/ar9342_ubnt_aircube-ac.dts
+index c3c2098..c0d5bcc 100644
+--- a/target/linux/ath79/dts/ar9342_ubnt_aircube-ac.dts
++++ b/target/linux/ath79/dts/ar9342_ubnt_aircube-ac.dts
+@@ -9,6 +9,30 @@
+ 	compatible = "ubnt,aircube-ac", "qca,ar9342";
+ 	model = "Ubiquiti airCube AC";
+ 
++	/* The AC uses a separate GPIO-driven bus for the base light. */
++	spi-led {
++		compatible = "spi-gpio";
++		#address-cells = <1>;
++		#size-cells = <0>;
++		sck-gpios = <&gpio 11 GPIO_ACTIVE_HIGH>;
++		mosi-gpios = <&gpio 15 GPIO_ACTIVE_HIGH>;
++		cs-gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
++		num-chipselects = <1>;
++
++		led-controller@0 {
++			compatible = "ubnt,acb-spi-led";
++			reg = <0>;
++			spi-max-frequency = <100000>;
++			spi-cs-setup-delay-ns = <50000>;
++			spi-cs-hold-delay-ns = <50000>;
++
++			led {
++				label = "white:status";
++				default-state = "off";
++			};
++		};
++	};
++
+ 	keys {
+ 		compatible = "gpio-keys";
+ 
