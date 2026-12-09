@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "switch.h"
+#include "uplink-lldp.h"
 #include "netstats.h"
 
 #include <arpa/inet.h>
@@ -61,17 +62,25 @@ static bool unicast_mac(char *address)
     return strchr("02468ace", address[1]) != NULL;
 }
 
-static void read_learned(struct switch_port *ports, size_t count, const char *self)
+static bool read_learned(struct switch_port *ports, size_t count,
+                         const char *self, const char *peer)
 {
     FILE *pipe = popen("/sbin/swconfig dev switch0 get arl_table", "r");
     if (!pipe)
-        return;
+        return false;
+    bool peer_uplink = false, peer_other = false;
     char line[128], address[18];
     while (fgets(line, sizeof(line), pipe)) {
         unsigned hardware;
         if (sscanf(line, "Port %u: MAC %17s", &hardware, address) != 2 ||
             !unicast_mac(address) || !strcasecmp(address, self))
             continue;
+        if (peer && !strcasecmp(address, peer)) {
+            if (hardware == ports[count - 1].hardware_port)
+                peer_uplink = true;
+            else
+                peer_other = true;
+        }
         for (size_t i = 0; i < count; i++) {
             struct switch_port *port = &ports[i];
             if (port->hardware_port != hardware || !port->up || port->uplink ||
@@ -87,7 +96,7 @@ static void read_learned(struct switch_port *ports, size_t count, const char *se
             json_object_array_add(port->learned, row);
         }
     }
-    pclose(pipe);
+    return pclose(pipe) == 0 && peer_uplink && !peer_other;
 }
 
 static bool reference_vlan(void)
@@ -127,8 +136,10 @@ static void add_netmask(struct json_object *row, const char *ip)
 
 void uc_lab_switch(struct json_object *root, const char *mac, const char *ip)
 {
-    if (!reference_vlan())
+    if (!reference_vlan()) {
+        uc_uplink_lldp_poll(false);
         return;
+    }
 
     /* Reference AP wiring: VLAN 1 on ports 2, 3 and 5; port 2 is the
      * designated uplink. UniFi AC-IW numbers its uplink last. */
@@ -155,7 +166,9 @@ void uc_lab_switch(struct json_object *root, const char *mac, const char *ip)
         if (!ports[i].uplink)
             ports[i].learned = json_object_new_array();
     }
-    read_learned(ports, count, mac);
+    const char *peer = uc_uplink_lldp_poll(ports[count - 1].up);
+    if (read_learned(ports, count, mac, peer))
+        uc_uplink_lldp_report(root, (int)count, ports[count - 1].interface);
     for (size_t i = 0; i < count; i++) {
         struct switch_port *port = &ports[i];
         struct json_object *row = json_object_new_object();
