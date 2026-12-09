@@ -6,6 +6,14 @@ umask 077
 state=/etc/unicube/wireless-cutover
 config=/etc/config/wireless
 service=unicube-wlan-cutover
+inventory() {
+    iw dev | awk '/Interface/{i=$2} /^[[:space:]]*ssid / && i ~ /^phy[01]-ap/ {print i, substr($0,index($0,"ssid ")+5)}' |
+        sort
+}
+valid_inventory() {
+    awk '$1 !~ /^phy[01]-ap[0-9]$/ || length($0) <= length($1)+1 || seen[$1]++ {bad=1}
+         END {exit !(NR > 0 && NR <= 8 && !bad)}' "$1"
+}
 case "${1:-}" in
     --prepare)
         [ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ]
@@ -14,12 +22,13 @@ case "${1:-}" in
         cp -p "$config" "$state/wireless"
         sha256sum /etc/config/network /etc/config/dropbear /etc/unicube/session > "$state/protected.sha"
         sha256sum "$state/wireless" > "$state/wireless.sha"
-        iw dev | awk '/Interface/{i=$2} /^[[:space:]]*ssid / && i ~ /^phy[01]-ap/ {print i, substr($0,index($0,"ssid ")+5)}' |
-            sort > "$state/interfaces"
-        [ "$(wc -l < "$state/interfaces")" -eq 5 ]
+        inventory > "$state/interfaces"
+        valid_inventory "$state/interfaces"
         ;;
     --apply)
-        [ "$#" -eq 2 ] && [ -s "$2" ]
+        [ "$#" -ge 2 ] && [ "$#" -le 3 ] && [ -s "$2" ]
+        expected=${3:-$state/interfaces}
+        [ -s "$expected" ]
         [ ! -e "$state/confirmed" ] && [ ! -e "$state/restored" ]
         sha256sum -c "$state/wireless.sha" "$state/protected.sha" >/dev/null
         cmp -s "$state/wireless" "$config"
@@ -27,7 +36,10 @@ case "${1:-}" in
         mkdir "$state/candidate"
         cp "$2" "$state/candidate/wireless"
         uci -c "$state/candidate" -q export wireless >/dev/null
-        [ "$(uci -c "$state/candidate" -q show wireless | awk -F= '$2=="wifi-iface"{n++} END{print n+0}')" -eq 5 ]
+        sort "$expected" > "$state/candidate/interfaces"
+        valid_inventory "$state/candidate/interfaces"
+        configured=$(uci -c "$state/candidate" -q show wireless | awk -F= '$2=="wifi-iface"{n++} END{print n+0}')
+        [ "$configured" -eq "$(wc -l < "$state/candidate/interfaces")" ]
         script=$(readlink -f "$0")
         case "$script" in /*[!a-zA-Z0-9_./-]*) exit 2;; /*) ;; *) exit 2;; esac
         ubus call service set "{\"name\":\"$service\",\"instances\":{\"watch\":{\"command\":[\"$script\",\"--watch\"]}}}" >/dev/null
@@ -44,9 +56,10 @@ case "${1:-}" in
         [ -d "$state/watch" ] && [ ! -e "$state/restored" ]
         sha256sum -c "$state/protected.sha" >/dev/null
         cmp -s "$state/candidate/wireless" "$config"
-        iw dev | awk '/Interface/{i=$2} /^[[:space:]]*ssid / && i ~ /^phy[01]-ap/ {print i, substr($0,index($0,"ssid ")+5)}' |
-            sort > "$state/observed"
-        cmp -s "$state/interfaces" "$state/observed"
+        inventory > "$state/observed"
+        cmp -s "$state/candidate/interfaces" "$state/observed"
+        cp "$state/candidate/interfaces" "$state/interfaces.next"
+        mv "$state/interfaces.next" "$state/interfaces"
         : > "$state/confirmed"
         ;;
     --watch)
@@ -65,8 +78,7 @@ case "${1:-}" in
         uci revert wireless
         wifi reload
         for n in $(seq 1 30); do
-            iw dev | awk '/Interface/{i=$2} /^[[:space:]]*ssid / && i ~ /^phy[01]-ap/ {print i, substr($0,index($0,"ssid ")+5)}' |
-                sort > "$state/observed"
+            inventory > "$state/observed"
             if cmp -s "$state/interfaces" "$state/observed"; then
                 : > "$state/restored"
                 exit 0

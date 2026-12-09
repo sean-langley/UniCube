@@ -128,6 +128,60 @@ bool uc_wlan_key(const char *config, const char *ssid, const char *radio, char k
     return true;
 }
 
+/* Only the four test-BSS options may vary from its enrolled configuration. */
+bool uc_wlan_test_options(const char *baseline, const char *config, const char *ssid,
+                          char values[5][16])
+{
+    char wlan[24], aaa[24], keys[6][48], mode[16];
+    if (!find_wlan(baseline, ssid, "wifi0", wlan, aaa))
+        return false;
+    snprintf(keys[0], sizeof(keys[0]), "%s.hide_ssid=", wlan);
+    snprintf(keys[1], sizeof(keys[1]), "%s.dtim_period=", wlan);
+    snprintf(keys[2], sizeof(keys[2]), "%s.uapsd=", wlan);
+    snprintf(keys[3], sizeof(keys[3]), "%s.pmf.status=", aaa);
+    snprintf(keys[4], sizeof(keys[4]), "%s.pmf.mode=", aaa);
+    snprintf(keys[5], sizeof(keys[5]), "%s.hide_ssid=", aaa);
+    char raw[6][16] = {{0}};
+    unsigned seen = 0;
+    while (*baseline && *config) {
+        size_t a = strcspn(baseline, "\n"), b = strcspn(config, "\n");
+        size_t field = 0;
+        while (field < 6 && strncmp(baseline, keys[field], strlen(keys[field])))
+            field++;
+        if (field == 6) {
+            if (a != b || memcmp(baseline, config, a))
+                return false;
+        } else {
+            size_t k = strlen(keys[field]);
+            if ((seen & (1u << field)) || b <= k || b - k >= sizeof(raw[0]) ||
+                memcmp(config, keys[field], k))
+                return false;
+            seen |= 1u << field;
+            memcpy(raw[field], config + k, b - k);
+        }
+        baseline += a + (baseline[a] == '\n');
+        config += b + (config[b] == '\n');
+    }
+    if (*baseline || *config || seen != 63 || strcmp(raw[0], raw[5]) ||
+        (strcmp(raw[0], "true") && strcmp(raw[0], "false")) ||
+        (strcmp(raw[2], "enabled") && strcmp(raw[2], "disabled")) ||
+        (strcmp(raw[3], "enabled") && strcmp(raw[3], "disabled")) ||
+        (strcmp(raw[4], "0") && strcmp(raw[4], "1") && strcmp(raw[4], "2")) ||
+        strlen(raw[1]) > 3 || raw[1][0] == '0' ||
+        strspn(raw[1], "0123456789") != strlen(raw[1]) ||
+        (strlen(raw[1]) == 3 && strcmp(raw[1], "255") > 0))
+        return false;
+    strcpy(mode, !strcmp(raw[3], "disabled") ? "0" : raw[4]);
+    if (!strcmp(raw[3], "enabled") && !strcmp(mode, "0"))
+        return false;
+    strcpy(values[0], !strcmp(raw[0], "true") ? "1" : "0");
+    strcpy(values[1], raw[1]);
+    strcpy(values[2], !strcmp(raw[2], "enabled") ? "1" : "0");
+    strcpy(values[3], mode);
+    values[4][0] = 0;
+    return true;
+}
+
 bool uc_wlan_identity(const char *config, const char *ssid, const char *radio,
                       char name[24], char id[25])
 {

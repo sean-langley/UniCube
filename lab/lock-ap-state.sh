@@ -7,9 +7,11 @@ helper=/usr/libexec/unicube-lab/lock-ap-live.sh
 
 valid() {
     case "$1:$2" in
-        phy0-ap[01]:add|phy0-ap[01]:remove|phy1-ap[012]:add|phy1-ap[012]:remove) ;;
+        phy[01]-ap[0-9]:add|phy[01]-ap[0-9]:remove) ;;
         *) return 1 ;;
     esac
+    awk -v iface="$1" '$1 == iface { count++ } END { exit count != 1 }' \
+        /etc/unicube/wireless-cutover/interfaces &&
     [ "$3" != 00:00:00:00:00:00 ] &&
         printf '%s\n' "$3" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
 }
@@ -32,7 +34,7 @@ case "${1:-}" in
     update|batch)
         mode=$1
         shift
-        [ "$#" -ge 3 ] && [ "$#" -le 15 ] && [ "$(($# % 3))" = 0 ]
+        [ "$#" -ge 3 ] && [ "$#" -le 24 ] && [ "$(($# % 3))" = 0 ]
         [ "$mode" = batch ] || [ "$#" = 3 ]
         [ ! -L "$state" ] && { [ ! -e "$state" ] || [ -f "$state" ]; }
         work=$(mktemp -d "$state.XXXXXX")

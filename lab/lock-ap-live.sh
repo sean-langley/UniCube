@@ -6,7 +6,7 @@ iface=$1
 action=$2
 mac=$3
 case "$iface" in
-    phy0-ap0|phy0-ap1|phy1-ap0|phy1-ap1|phy1-ap2) ;;
+    phy[01]-ap[0-9]) ;;
     *) exit 2 ;;
 esac
 printf '%s\n' "$mac" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
@@ -46,6 +46,9 @@ awk -v mac="$mac" -v action="$action" '
     { print }
     END { if (action=="add" && !found) print mac }
 ' "$file" >"$next"
+
+chgrp network "$next"
+chmod 0640 "$next"
 
 changed=0
 if ! desired "$before"; then

@@ -1,0 +1,51 @@
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -4720,6 +4720,16 @@
+ 			return -1;
+ 		}
+ 		bss->multi_ap_vlanid = val;
++	} else if (os_strcmp(buf, "bss_min_assoc_rssi") == 0) {
++		char *end;
++		long rssi = strtol(pos, &end, 10);
++
++		if (end == pos || *end || (rssi && (rssi < -100 || rssi > -1))) {
++			wpa_printf(MSG_ERROR, "Line %d: invalid bss_min_assoc_rssi",
++				   line);
++			return -1;
++		}
++		bss->bss_min_assoc_rssi = rssi;
+ 	} else if (os_strcmp(buf, "rssi_reject_assoc_rssi") == 0) {
+ 		conf->rssi_reject_assoc_rssi = atoi(pos);
+ 	} else if (os_strcmp(buf, "rssi_reject_assoc_timeout") == 0) {
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -283,6 +283,7 @@
+  * struct hostapd_bss_config - Per-BSS configuration
+  */
+ struct hostapd_bss_config {
++	int bss_min_assoc_rssi;
+ 	char iface[IFNAMSIZ + 1];
+ 	char bridge[IFNAMSIZ + 1];
+ 	char ft_iface[IFNAMSIZ + 1];
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -5964,6 +5964,19 @@
+ 		goto fail;
+ 	}
+ 
++#endif /* CONFIG_MBO */
++
++	if (hapd->conf->bss_min_assoc_rssi && rssi &&
++	    rssi < hapd->conf->bss_min_assoc_rssi) {
++		hostapd_logger(hapd, mgmt->sa, HOSTAPD_MODULE_IEEE80211,
++			       HOSTAPD_LEVEL_INFO,
++			       "association rejected: RSSI %d below BSS minimum %d",
++			       rssi, hapd->conf->bss_min_assoc_rssi);
++		resp = WLAN_STATUS_DENIED_POOR_CHANNEL_CONDITIONS;
++		goto fail;
++	}
++
++#ifdef CONFIG_MBO
+ 	if (hapd->iconf->rssi_reject_assoc_rssi && rssi &&
+ 	    rssi < hapd->iconf->rssi_reject_assoc_rssi &&
+ 	    (sta->auth_rssi == 0 ||

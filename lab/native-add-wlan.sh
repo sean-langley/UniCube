@@ -11,9 +11,10 @@ deny="$root/pilot/second.deny"
 member="/sys/class/net/br-lan/brif/$iface"
 device="/sys/class/net/$iface"
 
-[ "$#" = 1 ]
+[ "$#" -ge 1 ]
 [ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ]
 if [ "$1" = --remove ]; then
+    [ "$#" = 1 ]
     [ -f "$config" ] && grep -Fxq "interface=$iface" "$config"
     "$root/health" "$iface"
     if [ -e "$device" ]; then
@@ -24,7 +25,36 @@ if [ "$1" = --remove ]; then
     rm -f "$config" "$deny"
     exit 0
 fi
-[ "$1" = --create ]
+case "$1" in --create|--check) ;; *) exit 2 ;; esac
+min_rssi=0
+case "$#" in
+    1) hidden=0 dtim=2 uapsd=0 pmf=0 ;;
+    5) hidden=$2 dtim=$3 uapsd=$4 pmf=$5
+       min_rssi=$(sed -n 's/^bss_min_assoc_rssi=//p' "$config" 2>/dev/null || :)
+       min_rssi=${min_rssi:-0} ;;
+    6) hidden=$2 dtim=$3 uapsd=$4 pmf=$5; min_rssi=$6 ;;
+    *) exit 2 ;;
+esac
+case "$hidden:$uapsd:$pmf" in
+    [01]:[01]:[012]) ;;
+    *) exit 2 ;;
+esac
+case "$dtim" in
+    [1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;;
+    *) exit 2 ;;
+esac
+case "$min_rssi" in
+    0|-[1-9]|-[1-9][0-9]|-100) ;;
+    *) exit 2 ;;
+esac
+options_match() {
+    configured_rssi=$(sed -n 's/^bss_min_assoc_rssi=//p' "$config")
+    [ "${configured_rssi:-0}" = "$min_rssi" ] &&
+    grep -Fxq "ignore_broadcast_ssid=$hidden" "$config" &&
+    grep -Fxq "dtim_period=$dtim" "$config" &&
+    grep -Fxq "uapsd_advertisement_enabled=$uapsd" "$config" &&
+    grep -Fxq "ieee80211w=$pmf" "$config"
+}
 IFS= read -r ssid
 IFS= read -r key
 case "$ssid" in ''|*[!a-zA-Z0-9\ -]*) exit 2;; esac
@@ -35,37 +65,56 @@ if [ "${#key}" = 64 ]; then
     case "$key" in *[!0-9a-fA-F]*) exit 2;; esac
     credential=wpa_psk
 fi
-[ "$ssid" != "$(sed -n 's/^ssid=//p' "$root/pilot/test.conf")" ]
+[ "$ssid" != "$(sed -n 's/^ssid=//p' "$root/pilot/test.conf" 2>/dev/null || :)" ]
 "$root/health" "$iface"
+existing=0
 if [ -e "$device" ]; then
     [ -f "$config" ] && [ -L "$member" ] &&
         grep -Fxq "ssid=$ssid" "$config" &&
         [ "$(sed -n "s/^$credential=//p" "$config")" = "$key" ] &&
         [ "$(ubus -t 5 call hostapd.uc-test1 get_status | jsonfilter -e '@.status')" = ENABLED ] &&
-        iw dev "$iface" info | grep -Fqx "$(printf '\tssid %s' "$ssid")"
-    exit
+        iw dev "$iface" info | grep -Fqx "$(printf '\tssid %s' "$ssid")" || exit 1
+    if [ "$#" = 1 ] || options_match; then exit 0; fi
+    existing=1
+else
+    [ ! -e "$config" ]
 fi
-[ ! -e "$config" ]
-mkdir "$root/pilot/add-lock"
+[ "$1" = --create ] || exit 1
+lock="$root/pilot/add-lock"
+mkdir "$lock"
 attempted=0
 committed=0
-rollback() {
-    if [ "$committed" = 0 ]; then
-        if [ "$attempted" = 1 ] && [ -e "$device" ]; then
-            ubus -t 5 call hostapd config_remove '{"iface":"uc-test1"}' >/dev/null || true
-            if [ -e "$device" ]; then
-                echo 'Second BSS rollback needs manual cleanup' >&2
-                return 1
-            fi
-        fi
-        rm -f "$config" "$deny"
-    fi
-    rmdir "$root/pilot/add-lock"
+remove_bss() {
+    ubus -t 5 call hostapd config_remove '{"iface":"uc-test1"}' >/dev/null
+    [ ! -e "$device" ]
 }
-trap rollback EXIT
+add_bss() {
+    ubus -t 5 call hostapd config_add "{\"iface\":\"phy1\",\"config\":\"$config\"}" >/dev/null
+}
+rollback() {
+    if [ "$committed" = 0 ] && [ "$attempted" = 1 ]; then
+        if [ -e "$device" ]; then remove_bss || return 1; fi
+        if [ "$existing" = 1 ]; then
+            cp -p "$lock/wireless" "$config" && add_bss || return 1
+        else
+            rm -f "$config" "$deny"
+        fi
+    fi
+    rm -f "$lock/wireless"
+    rmdir "$lock"
+}
+trap 'rollback || logger -t unicube "Test BSS rollback failed"' EXIT
 trap 'exit 1' HUP INT TERM
+if [ "$existing" = 1 ]; then
+    cp -p "$config" "$lock/wireless"
+    # Preserve the existing ACL file and BSSID for option-only changes.
+    attempted=1
+    remove_bss
+fi
+attempted=1
 while IFS= read -r address; do
     printf '%s\n' "$address" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
+    [ "$existing" = 0 ] || exit 2
     printf '%s\n' "$address" >> "$deny"
 done
 if [ -f "$deny" ]; then
@@ -82,12 +131,25 @@ channel=1
 bridge=br-lan
 auth_algs=1
 wpa=2
-wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
 ap_isolate=1
 CONF
     if [ -f "$deny" ]; then
         printf 'macaddr_acl=0\ndeny_mac_file=%s\n' "$deny"
+    fi
+    if [ "$#" -ge 5 ]; then
+        printf 'ignore_broadcast_ssid=%s\ndtim_period=%s\nuapsd_advertisement_enabled=%s\nieee80211w=%s\nwmm_enabled=1\n' \
+            "$hidden" "$dtim" "$uapsd" "$pmf"
+        if [ "$min_rssi" != 0 ]; then printf 'bss_min_assoc_rssi=%s\n' "$min_rssi"; fi
+    fi
+    if [ "$pmf" = 0 ]; then
+        printf 'wpa_key_mgmt=WPA-PSK\n'
+    else
+        if [ "$pmf" = 2 ]; then
+            printf 'wpa_key_mgmt=WPA-PSK-SHA256\n'
+        else
+            printf 'wpa_key_mgmt=WPA-PSK WPA-PSK-SHA256\n'
+        fi
     fi
     printf 'ssid=%s\n%s=%s\n' "$ssid" "$credential" "$key"
 } > "$config"
@@ -99,8 +161,7 @@ if [ -f "$root/second-bssid" ]; then
 fi
 chgrp network "$config"
 chmod 640 "$config"
-attempted=1
-ubus -t 5 call hostapd config_add "{\"iface\":\"phy1\",\"config\":\"$config\"}" >/dev/null
+add_bss
 for n in 1 2 3 4 5; do
     if [ -L "$member" ] &&
         [ "$(ubus -t 5 call hostapd.uc-test1 get_status | jsonfilter -e '@.status')" = ENABLED ] &&

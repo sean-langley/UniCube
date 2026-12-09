@@ -33,6 +33,7 @@ struct session {
     struct uc_wlan_binding bindings[UC_MAX_WLANS];
     char managed_name[33], managed_key[65], managed_devname[24], managed_id[25];
     const char *managed_second;
+    char managed_radio[5][16];
     char *lock_applied;
 };
 
@@ -311,6 +312,75 @@ static void normalize_auto_power(char *config)
     }
 }
 
+/* Preserve the established WLAN and network scope while validating the
+ * channel independently. Require exactly one channel record on each side. */
+static const char *channel24_method(const char *approved, const char *incoming)
+{
+    static const char prefix[] = "radio.1.channel=";
+    const size_t offset = sizeof(prefix) - 1;
+    const char *method = NULL;
+    while (*approved && *incoming) {
+        size_t a = strcspn(approved, "\n"), b = strcspn(incoming, "\n");
+        if (a >= offset && !memcmp(approved, prefix, offset)) {
+            if (method || b <= offset || memcmp(incoming, prefix, offset))
+                return NULL;
+            const char *value = incoming + offset;
+            size_t length = b - offset;
+            if (length == 4 && !memcmp(value, "auto", 4))
+                method = "--management-channel-auto";
+            else if (length == 1 && value[0] == '1')
+                method = "--management-channel1";
+            else if (length == 1 && value[0] == '6')
+                method = "--management-channel6";
+            else if (length == 2 && !memcmp(value, "11", 2))
+                method = "--management-channel11";
+            else
+                return NULL;
+        } else if (a != b || memcmp(approved, incoming, a)) {
+            return NULL;
+        }
+        approved += a + (approved[a] == '\n');
+        incoming += b + (incoming[b] == '\n');
+    }
+    return !*approved && !*incoming ? method : NULL;
+}
+
+/* Only these radio records may differ from the established WLAN scope. */
+static bool radio5_values(const char *approved, const char *incoming, char values[5][16])
+{
+    static const char *keys[] = {
+        "radio.2.channel=", "radio.2.ieee_mode=",
+        "radio.2.txpower_mode=", "radio.2.txpower="
+    };
+    unsigned seen = 0;
+    while (*approved && *incoming) {
+        size_t a = strcspn(approved, "\n"), b = strcspn(incoming, "\n");
+        size_t field = 0;
+        while (field < 4 && strncmp(approved, keys[field], strlen(keys[field])))
+            field++;
+        if (field == 4) {
+            if (a != b || memcmp(approved, incoming, a))
+                return false;
+        } else {
+            size_t n = strlen(keys[field]);
+            if ((seen & (1u << field)) || b <= n || b - n >= 16 ||
+                memcmp(incoming, keys[field], n))
+                return false;
+            seen |= 1u << field;
+            memcpy(values[field], incoming + n, b - n);
+            values[field][b - n] = '\0';
+        }
+        approved += a + (approved[a] == '\n');
+        incoming += b + (incoming[b] == '\n');
+    }
+    if (seen != 15 || *approved || *incoming ||
+        (strcmp(values[0], "36") && strcmp(values[0], "44")) ||
+        (strcmp(values[1], "11naht40") && strcmp(values[1], "11naht80")))
+        return false;
+    return (!strcmp(values[2], "auto") && !strcmp(values[3], "0")) ||
+           (!strcmp(values[2], "custom") && !strcmp(values[3], "12"));
+}
+
 /* Compare the entire approved configuration, allowing only five IPv4 values. */
 static bool static_values(const char *approved, const char *incoming, char values[5][16])
 {
@@ -484,7 +554,7 @@ static bool lock_interface(const struct uc_wlan_binding *binding, char iface[16]
         space[strcspn(space, "\n")] = 0;
         const char *phy = binding->five_ghz ? "phy0-ap" : "phy1-ap";
         if (strlen(line) == 8 && !strncmp(line, phy, 7) &&
-            line[7] >= '0' && line[7] <= (binding->five_ghz ? '1' : '2') &&
+            line[7] >= '0' && line[7] <= '9' &&
             !strcmp(space, binding->ssid)) {
             memcpy(iface, line, 9);
             matches++;
@@ -518,10 +588,16 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
     if (!access(LOCK_PENDING, F_OK))
         return false;
     char path[1024];
-    int size = snprintf(path, sizeof(path), "%s.five", baseline);
+    int size = snprintf(path, sizeof(path), "%s.lock", baseline);
     if (size < 0 || (size_t)size >= sizeof(path))
         return false;
     char *base = read_baseline(path);
+    if (!base) {
+        size = snprintf(path, sizeof(path), "%s.five", baseline);
+        if (size < 0 || (size_t)size >= sizeof(path))
+            return false;
+        base = read_baseline(path);
+    }
     if (!base)
         return false;
     ignore_display_name(base);
@@ -537,7 +613,7 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
     free(previous);
     free(base);
     if (!valid || !scoped_helper("/usr/libexec/unicube-lab/attest-five-wlans.sh",
-                                 "--attest-five", NULL))
+                                 "--attest-lock-wlans", NULL))
         return false;
     if (!(delta.added | delta.removed))
         return !s->lock_applied || save_lock_snapshot(s->lock_applied);
@@ -686,7 +762,8 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                         ignore_display_name(comparison);
                         normalize_auto_power(comparison);
                     }
-                    char static_address[5][16];
+                    char static_address[5][16], radio_values[5][16] = {{0}};
+                    bool radio5 = false, test_wlan = false;
                     bool dynamic_static = false;
                     bool lock_restore = false;
                     *pilot_passed = before && managed_version(root, mgmt, baseline, version);
@@ -700,6 +777,8 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             {".radio40", "--management-radio40"},
                             {".power12", "--management-power12"},
                             {".channel44", "--management-channel44"},
+                            {".channel-auto", "--management-channel-auto"},
+                            {".channel6", "--management-channel6"},
                             {".vlan99", "--management-vlan99"},
                             {".five", "--management-remove-vlan99"},
                         };
@@ -714,6 +793,22 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                                 ignore_display_name(approved);
                                 normalize_auto_power(approved);
                                 match = !strcmp(approved, comparison);
+                                if (!strcmp(profiles[i].suffix, ".channel-auto") ||
+                                    !strcmp(profiles[i].suffix, ".channel6")) {
+                                    radio5 = radio5_values(approved, comparison, radio_values);
+                                    if (radio5) {
+                                        second = "--management-radio5";
+                                        free(approved);
+                                        break;
+                                    }
+                                }
+                                if (!strcmp(profiles[i].suffix, ".channel6")) {
+                                    second = channel24_method(approved, comparison);
+                                    if (second) {
+                                        free(approved);
+                                        break;
+                                    }
+                                }
                             }
                             /* During the opt-in test, handle an exact static
                              * baseline as an unlock only with tracked ACLs. */
@@ -733,6 +828,20 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             }
                         }
                     }
+                    if (*pilot_passed && !five_ghz && comparison && !second) {
+                        char path[1024];
+                        int n = snprintf(path, sizeof(path), "%s.wlan-options", baseline);
+                        char *approved = n > 0 && (size_t)n < sizeof(path) ? read_baseline(path) : NULL;
+                        if (approved) {
+                            ignore_display_name(approved);
+                            normalize_auto_power(approved);
+                            test_wlan = uc_wlan_test_options(approved, comparison,
+                                                            "UniCube Options Pilot", radio_values);
+                            if (test_wlan)
+                                second = "--management-wlan-options";
+                            free(approved);
+                        }
+                    }
                     if (comparison && !second) {
                         strcpy(comparison, config);
                         ignore_display_name(comparison);
@@ -740,18 +849,18 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                     if (*pilot_passed && !five_ghz && comparison &&
                         !second &&
                         apply_client_lock(s, baseline, comparison))
-                        second = "--attest-five";
+                        second = "--attest-lock-wlans";
                     if (lock_restore && !second)
                         *pilot_passed = false;
                     free(comparison);
-                    bool five = second && (!strcmp(second, "--attest-five") ||
+                    bool five = second && (!strcmp(second, "--attest-lock-wlans") ||
                                            !strncmp(second, "--management-", 13));
                     if (five) {
                         name = "";
                         *pilot_passed = scoped_helper(helper,
                             dynamic_static ? "--management-static-values" :
                             !strcmp(second, "--management-remove-vlan99") ? "--remove-vlan99" : second,
-                            dynamic_static ? static_address : NULL);
+                            dynamic_static ? static_address : (radio5 || test_wlan) ? radio_values : NULL);
                     } else if (second) {
                         if (rename_to)
                             name = rename_to;
@@ -771,6 +880,8 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                     }
                     if (*pilot_passed) {
                         s->managed_second = second;
+                        if (radio5 || test_wlan)
+                            memcpy(s->managed_radio, radio_values, sizeof(radio_values));
                         memcpy(s->cfgversion, version, 17);
                         strcpy(s->managed_name, name);
                         strcpy(s->managed_key, five ? "" : key);
@@ -1039,7 +1150,10 @@ int main(int argc, char **argv)
         return 1;
     }
     if (attest && baseline && access(LOCK_PENDING, F_OK)) {
-        if (!scoped_helper("/usr/libexec/unicube-lab/lock-ap-state.sh", "replay", NULL))
+        if ((!access("/etc/unicube/client-locks", F_OK) &&
+             !scoped_helper("/usr/libexec/unicube-lab/attest-five-wlans.sh",
+                            "--attest-lock-wlans", NULL)) ||
+            !scoped_helper("/usr/libexec/unicube-lab/lock-ap-state.sh", "replay", NULL))
             return 1;
         s.lock_applied = read_baseline(LOCK_SNAPSHOT);
     }
@@ -1054,12 +1168,21 @@ int main(int argc, char **argv)
         const char *health_method = s.managed_second ? s.managed_second :
                                     five_ghz ? "--attest-5ghz" : "--attest";
         if ((*s.managed_name || s.managed_second) &&
-            !((!strcmp(health_method, "--attest-five") ||
+            !((!strcmp(health_method, "--attest-lock-wlans") ||
                !strncmp(health_method, "--management-", 13)) ? scoped_helper(helper, !strcmp(health_method, "--management-vlan99") ?
-                                             "--health-vlan99" : !strcmp(health_method, "--management-radio40") ?
+                                             "--health-vlan99" : !strcmp(health_method, "--management-radio5") ?
+                                             "--health-radio5" : !strcmp(health_method, "--management-wlan-options") ?
+                                             "--health-wlan-options" : !strcmp(health_method, "--management-radio40") ?
                                              "--health-radio40" : !strcmp(health_method, "--management-power12") ?
                                              "--health-power12" : !strcmp(health_method, "--management-channel44") ?
-                                             "--health-channel44" : "--attest-five", NULL) :
+                                             "--health-channel44" : !strcmp(health_method, "--management-channel6") ?
+                                             "--health-channel6" : !strcmp(health_method, "--management-channel1") ?
+                                             "--health-channel1" : !strcmp(health_method, "--management-channel11") ?
+                                             "--health-channel11" : !strcmp(health_method, "--management-channel-auto") ?
+                                             "--health-channel-auto" : !strcmp(health_method, "--attest-lock-wlans") ?
+                                             "--attest-lock-wlans" : "--attest-five",
+                                             (!strcmp(health_method, "--management-radio5") ||
+                                              !strcmp(health_method, "--management-wlan-options")) ? s.managed_radio : NULL) :
               pilot_apply(helper, s.managed_name, s.managed_key, NULL, health_method))) {
             fputs("UniCube withdrew the WLAN version after a failed health check\n", stderr);
             memset(s.managed_name, 0, sizeof(s.managed_name));

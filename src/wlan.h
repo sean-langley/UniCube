@@ -13,6 +13,8 @@ size_t uc_wlan_bindings(const char *config, struct uc_wlan_binding rows[UC_MAX_W
 
 bool uc_lab_ssid(const char *ssid);
 bool uc_wlan_key(const char *config, const char *ssid, const char *radio, char key[65]);
+bool uc_wlan_test_options(const char *baseline, const char *config, const char *ssid,
+                          char values[5][16]);
 bool uc_wlan_identity(const char *config, const char *ssid, const char *radio,
                       char name[24], char id[25]);
 bool uc_wlan_scope(const char *config);

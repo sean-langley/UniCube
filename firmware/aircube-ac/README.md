@@ -1,37 +1,32 @@
-# Build UniCube 0.2.2-r16 for the airCube AC
+# AirCube AC AP-only firmware candidate
 
-Build on Linux using the OpenWrt build prerequisites. Check out OpenWrt
-commit `64900e756efa667774214f9c6b17c113222e01f7` (v25.12.6).
-Use the packages and LuCI feeds pinned in that commit's `feeds.conf.default`.
-The tested build used packages `093d551675b1119a06ef224d419905e8d6b2af1a`
-and LuCI `75a306df84a020c57a631ef5b4c02ace56d93387`.
+The first AP-only image builds from OpenWrt v25.12.6, target ath79/generic, profile `ubnt_aircube-ac`. Apply the recovered device-tree and kernel configuration diff, then place the recovered SPI timing patch in `target/linux/ath79/patches-6.12/`. Use `ap-only.config` as the seed configuration. The build keeps Dropbear, firewall4, swconfig, ath9k, ath10k-ct-smallbuffers, QCA988x CT firmware, wpad with mbedTLS, and UniCube 0.2.1. It drops the local DHCP and DNS servers, IPv6 RA service, PPP, LuCI, uhttpd, and rpcd. The stock 25.12.6 partition layout and read-only calibration region remain the basis for the target.
 
-From the OpenWrt tree, with UNI pointing at this directory:
+The installed UniCube settings start with adoption, continuous management, and isolated WLAN restoration disabled. A physical flash trial requires an agreed management address and recovery path before firmware replacement. The new sysupgrade image is a lab candidate. Keep the previously verified running firmware and a configuration backup available for the first physical trial.
 
-```sh
-git apply "$UNI/board-led.patch" "$UNI/board-management-dhcp.patch"
-cp "$UNI/999-aircube-ac-spi-led-timing.patch" target/linux/ath79/patches-6.12/
-./scripts/feeds update packages luci
-./scripts/feeds install -a -p packages
-./scripts/feeds install -a -p luci
-sh "$UNI/stage-package.sh" .
-cp "$UNI/r16.config" .config
-make defconfig
-make
-```
+To add the local package to a clean copy of the pinned OpenWrt tree, run `stage-package.sh /path/to/openwrt` before applying the seed configuration and running OpenWrt's configuration and build steps. The staging script expects no existing `package/unicube` directory.
 
-The image is under `bin/targets/ath79/generic/`. Local build keys and
-timestamps can affect the bytes produced. The source archive contains
-UniCube and its OpenWrt build inputs. Obtain upstream source from the
-pinned OpenWrt tree and feeds. See `docs/upstream.md` for provenance.
+For r9, apply `board-management-dhcp.patch` to the OpenWrt tree before building. Fresh AirCube AC installations request an IPv4 lease on the LAN bridge. A settings-preserving upgrade keeps the installed management network and address. The r9 package includes the five-interface attestation helper and preserves the saved cutover state during sysupgrade.
 
-## r17 build
+The r11 image includes the guarded management and Port 2 provisioning paths.
+Management changes require the locally approved DHCP or static controller
+configuration and a new wired SSH login to confirm within 90 seconds. The
+Port 2 trial requires the approved VLAN 99 configuration and an operator
+arming file at `/tmp/unicube-vlan99-armed`. It tags the CPU and hardware port
+5 only and automatically restores the unused slot after 125 seconds. The
+agent withdraws its acknowledgment after the slot is restored. Site-specific
+controller approvals and management settings stay in the settings backup.
 
-Use `r17.config` as the seed configuration for this release. The r17
-package depends on `hostapd-utils` for the Lock to AP feature. See the
-release notes for the local opt-in and the validated WLAN layout.
+### Per-SSID Minimum RSSI candidate
 
-## r20 build
+`hostapd-bss-min-rssi.patch` applies inside the hostapd source tree. For a
+firmware build, stage it in OpenWrt's `package/network/services/hostapd/patches/`
+and rebuild wpad and the image. It adds an optional BSS-level
+`bss_min_assoc_rssi` setting. Zero disables it. Negative values are dBm.
+The existing radio-wide threshold remains independent. The BSS setting
+requires an association frame with a reported RSSI and does not eject
+already associated clients.
 
-Use `r20.config` and apply `hostapd-maclist-permissions.patch` at the
-root of the OpenWrt source tree before building the firmware.
+The runtime pilot helper accepts the threshold as its final optional
+argument and restores the previous test BSS configuration if replacement
+fails. Live acceptance and rejection against a real client are pending.

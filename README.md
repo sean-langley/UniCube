@@ -10,19 +10,19 @@ I used that project as a protocol reference and worked with Codex on a lightweig
 - SSID provisioning for validated configurations, with WPA2, WPA3 SAE, and mixed WPA2/WPA3 modes.
 - Firmware starts out as DHCP addressing just like a real In-Wall AC, but allows setting to a static IP within the UniFi UI.
 - Renaming the device within the UniFi UI.
-- Lock to AP is enabled by default on the airCube AC starting with r21. Applying controller locks requires the validated five-interface layout and approved controller configuration. UniCube restores saved locks after reboot and clears them when unlocked.
+- Lock to AP is enabled by default on the airCube AC starting with r21. Applying controller locks requires the validated interface inventory and approved controller configuration. UniCube restores saved locks after reboot and clears them when unlocked.
 - UniFi LED control. On, Off, and Locate all function as intended from the UniFi UI.
 - Tagged VLAN provisioning has been tested in that it applies, but functionality has not been fully verified.
 
 ## Current limits
 
 - The supplied image targets the airCube AC on OpenWrt 25.12.6, ath79/generic. The airCube ISP needs a separate build.
-- Provisioning is scoped to validated configurations. General SSID and radio changes, VLAN-backed SSIDs, automatic channel selection, transmit power, and broader per-port profiles remain open.
-- Use wired SSH for firmware updates. UniFi's stock firmware updater has no handler in UniCube.
+- Provisioning requires a locally approved baseline. See the release notes for the radio and pilot settings that can change without approving each push. General SSID provisioning, tagged guest networking, and broader port profiles are still limited.
+- Use wired SSH for UniCube firmware updates. UniCube can report the version offered by UniFi to stop retries and leaves the installed OpenWrt firmware in place.
 
 ## Looking for airCube ISP testers
 
-I'd welcome help porting and testing UniCube on the **airCube ISP**. It needs a separate build for that model (the CPU and network stack differ). Use the r18 sysupgrade image below only on the airCube AC. If you volunteer, start with a spare ISP unit, confirm that its serial console works, and have a known-good image and a recovery procedure ready before flashing. Please share the exact model, OpenWrt version, and what you were able to verify.
+I'd welcome help porting and testing UniCube on the **airCube ISP**. It needs a separate build for that model (the CPU and network stack differ). Use the r24 sysupgrade image below only on the airCube AC. If you volunteer, start with a spare ISP unit, confirm that its serial console works, and have a known-good image and a recovery procedure ready before flashing. Please share the exact model, OpenWrt version, and what you were able to verify.
 
 ## Installing from OpenWrt
 

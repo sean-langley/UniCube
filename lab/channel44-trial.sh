@@ -4,10 +4,16 @@ set -eu
 state=/tmp/unicube-channel44
 health() {
     iw dev | awk -v channel="$1" -v center="$2" '
-        /Interface phy0-ap[01]$/ { ap=1; next }
-        /Interface / { ap=0 }
-        ap && /channel / { count++; if ($2==channel && $6==80 && $9==center) good++ }
-        END {exit !(count==2 && good==2)}'
+        FILENAME == ARGV[1] {
+            if ($1 ~ /^phy0-ap[0-9]$/) { expected[$1]=1; count++ }
+            next
+        }
+        /Interface / { iface=$2 }
+        /channel / && iface in expected && ($2==channel && $6==80 && $9==center) { good[iface]=1 }
+        END {
+            for (iface in good) matched++
+            exit !(count > 0 && count == matched)
+        }' /etc/unicube/wireless-cutover/interfaces -
 }
 case "$1" in
 health)
@@ -23,7 +29,7 @@ if [ -d "$state" ]; then "$0" health; exit; fi
 [ "$(uci get wireless.radio0.channel)" = 36 ]
 [ "$(uci get wireless.radio0.htmode)" = VHT80 ]
 [ -z "$(uci changes wireless)" ]
-/usr/libexec/unicube-lab/attest-five-wlans.sh --attest-five
+/usr/libexec/unicube-lab/attest-five-wlans.sh --attest-wlans
 health 36 5210
 # Require all four live subchannels to permit VHT80 without DFS.
 iw phy phy0 channels | awk '
@@ -46,7 +52,7 @@ mkdir -m 700 "$state"
     uci -q revert wireless.radio0.channel || [ "$(uci get wireless.radio0.channel)" = 36 ]
     wifi reload radio0
     for n in $(seq 1 25); do
-        if health 36 5210 && /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-five; then
+        if health 36 5210 && /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-wlans; then
             touch "$state/restored"; exit
         fi
         sleep 1
@@ -57,7 +63,7 @@ uci set wireless.radio0.channel=44
 wifi reload radio0
 for n in $(seq 1 22); do
     if health 44 5210; then
-        /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-five || exit 1
+        /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-wlans || exit 1
         touch "$state/active"; exit
     fi
     sleep 1

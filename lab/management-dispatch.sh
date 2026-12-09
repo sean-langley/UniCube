@@ -4,19 +4,55 @@ base=/etc/unicube/management
 guard=/usr/libexec/unicube-lab/management-rollback.sh
 attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
 case "${1:-}" in
+    --management-wlan-options|--health-wlan-options)
+        root=/tmp/unicube-options-pilot
+        [ -f /etc/unicube/native-pilot/options-input ]
+        exec 9>>/tmp/unicube-management.lock
+        flock -x 9
+        "$attest" --attest-wlans
+        if [ ! -x "$root/native-add-wlan.sh" ] && [ "$1" = --management-wlan-options ]; then
+            mkdir -p -m 710 "$root"
+            mkdir -p -m 750 "$root/pilot"
+            chgrp network "$root" "$root/pilot"
+            cp /usr/libexec/unicube-lab/native-add-wlan.sh "$root/native-add-wlan.sh"
+            chmod 700 "$root/native-add-wlan.sh"
+            printf '%s\n' '#!/bin/sh' 'exec /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-wlans' >"$root/health"
+            chmod 700 "$root/health"
+        fi
+        min_rssi=$(cat /etc/unicube/native-pilot/options-min-rssi 2>/dev/null || printf 0)
+        if [ "$1" = --health-wlan-options ]; then
+            set -- --check "$2" "$3" "$4" "$5" "$min_rssi"
+        else
+            set -- --create "$2" "$3" "$4" "$5" "$min_rssi"
+        fi
+        exec "$root/native-add-wlan.sh" "$@" </etc/unicube/native-pilot/options-input
+        ;;
+    --management-radio5|--health-radio5)
+        mode=apply
+        [ "$1" != --health-radio5 ] || mode=health
+        exec /usr/libexec/unicube-lab/radio5-apply.sh "$mode" "$2" "$3" "$4" "$5"
+        ;;
+    --management-channel1) exec /usr/libexec/unicube-lab/channel6-trial.sh trial 1 ;;
+    --management-channel11) exec /usr/libexec/unicube-lab/channel6-trial.sh trial 11 ;;
+    --health-channel1) exec /usr/libexec/unicube-lab/channel6-trial.sh health 1 ;;
+    --health-channel11) exec /usr/libexec/unicube-lab/channel6-trial.sh health 11 ;;
+    --management-channel6) exec /usr/libexec/unicube-lab/channel6-trial.sh trial 6 ;;
+    --management-channel-auto) exec /usr/libexec/unicube-lab/channel6-trial.sh trial auto ;;
+    --health-channel-auto) exec /usr/libexec/unicube-lab/channel6-trial.sh health auto ;;
+    --health-channel6) exec /usr/libexec/unicube-lab/channel6-trial.sh health 6 ;;
     --management-channel44) exec /usr/libexec/unicube-lab/channel44-trial.sh trial ;;
-    --health-channel44) /usr/libexec/unicube-lab/channel44-trial.sh health; exec "$attest" --attest-five ;;
+    --health-channel44) /usr/libexec/unicube-lab/channel44-trial.sh health; exec "$attest" --attest-wlans ;;
     --management-power12) exec /usr/libexec/unicube-lab/power12-trial.sh trial ;;
     --health-power12) exec /usr/libexec/unicube-lab/power12-trial.sh health ;;
     --management-radio40) exec /usr/libexec/unicube-lab/radio40-trial.sh trial ;;
     --health-radio40) exec /usr/libexec/unicube-lab/radio40-trial.sh health ;;
-    --attest-five) exec "$attest" "$1" ;;
+    --attest-five|--attest-lock-wlans|--attest-wlans) exec "$attest" "$1" ;;
     --remove-vlan99)
         /usr/libexec/unicube-lab/vlan99-trial.sh remove
-        exec "$attest" --attest-five
+        exec "$attest" --attest-wlans
         ;;
     --management-vlan99|--health-vlan99)
-        "$attest" --attest-five
+        "$attest" --attest-wlans
         if [ "$1" = --management-vlan99 ] &&
            [ ! -d /tmp/unicube-vlan99 ] &&
            [ -f /tmp/unicube-vlan99-armed ]; then
@@ -57,13 +93,13 @@ fi
 if [ "$(uci -q get network.lan.proto)" = "$mode" ] &&
    [ -z "$(uci changes network)" ]; then
     if [ "$mode" = dhcp ]; then
-        exec "$attest" --attest-five
+        exec "$attest" --attest-wlans
     fi
     if [ "$(uci -q get network.lan.ipaddr)" = "$requested_ip" ] &&
        [ "$(uci -q get network.lan.gateway)" = "$requested_gateway" ] &&
        [ "$(uci -q get network.lan.dns)" = "$requested_dns" ]; then
         /usr/libexec/unicube-lab/vlan99-trial.sh remove
-        "$attest" --attest-five
+        "$attest" --attest-wlans
         exit
     fi
 fi

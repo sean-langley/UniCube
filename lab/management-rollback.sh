@@ -14,7 +14,7 @@ reload_network() {
 case "${1:-}" in
 trial)
     [ "$#" = 2 ] && [ -f "$2" ] && [ "$(uci get network.lan.device)" = br-lan ]
-    "$helper" --attest-five
+    "$helper" --attest-wlans
     flock -x 9
     [ -z "$(uci changes network)" ]
     if [ -f "$state/rolled-back" ] && cmp -s "$2" "$state/candidate"; then exit 1; fi
@@ -60,7 +60,7 @@ confirm)
     fi
     ubus call network.interface.lan status |
         jsonfilter -e '@["ipv4-address"][*].address' | grep -Fxq "$3"
-    "$helper" --attest-five
+    "$helper" --attest-wlans
     uci commit network
     { sha256sum "$network"; awk '$2 != "/etc/config/network"' "$state/protected"; } >"$state/protected.next"
     cat "$state/protected.next" >"$protected"

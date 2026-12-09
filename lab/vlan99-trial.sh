@@ -39,7 +39,7 @@ confirm)
     [ -n "${SSH_CONNECTION:-}" ] && [ -f "$state/pending" ]
     baseline
     [ "$(members)" = '0t 5t' ] && [ -z "$(uci changes network)" ]
-    /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-five
+    /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-wlans
     ! uci -q get "$section" >/dev/null
     uci batch <<UCI
 set $section=switch_vlan
@@ -59,7 +59,7 @@ remove)
         exit
     fi
     health
-    /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-five
+    /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-wlans
     sw vlan 99 set ports ''
     sw set apply
     baseline

@@ -5,12 +5,19 @@ state=/tmp/unicube-power12
 attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
 power() {
     iw dev | awk -v wanted="$1" '
-        /Interface / {ap=($2 ~ /^phy0-ap[01]$/)}
-        ap && /txpower/ {count++; if ($2 == wanted) good++}
-        END {exit !(count==2 && good==2)}'
+        FILENAME == ARGV[1] {
+            if ($1 ~ /^phy0-ap[0-9]$/) { expected[$1]=1; count++ }
+            next
+        }
+        /Interface / { iface=$2 }
+        /txpower/ && iface in expected && ($2==wanted) { good[iface]=1 }
+        END {
+            for (iface in good) matched++
+            exit !(count > 0 && count == matched)
+        }' /etc/unicube/wireless-cutover/interfaces -
 }
 case "${1:-}" in
-health) [ -f "$state/active" ] && power 12 && "$attest" --attest-five; exit ;;
+health) [ -f "$state/active" ] && power 12 && "$attest" --attest-wlans; exit ;;
 trial) ;;
 *) exit 2 ;;
 esac
@@ -23,7 +30,7 @@ if [ -d "$state" ]; then exec "$0" health; fi
 [ "$(uci -q get wireless.radio0.htmode)" = VHT80 ]
 [ -z "$(uci -q get wireless.radio0.txpower)" ]
 [ -z "$(uci changes wireless)" ]
-"$attest" --attest-five
+"$attest" --attest-wlans
 power 23
 mkdir -m 700 "$state"
 (
@@ -32,7 +39,7 @@ mkdir -m 700 "$state"
     flock -x 9
     rm -f "$state/active"
     iw phy phy0 set txpower auto
-    power 23 && "$attest" --attest-five && touch "$state/restored"
+    power 23 && "$attest" --attest-wlans && touch "$state/restored"
 ) </dev/null >"$state/watchdog.log" 2>&1 9>>/tmp/unicube-management.lock &
 iw phy phy0 set txpower fixed 1200
 power 12
