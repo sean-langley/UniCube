@@ -31,4 +31,18 @@ int main(void)
     assert(!uc_config_scope(base,
            "radio.channel=44\nradio.width=40\nbridge=br-lan\nrepeat=x\nrepeat=y\nsecurity=off",
            keys, 2, values));
+    const char *qos = "qos.ebt.1.cmd=PREROUTING --in-interface ath0 -j mark --mark-or 0x1000 --mark-target CONTINUE\n"
+                      "qos.ebt.2.cmd=POSTROUTING --out-interface ath0 -j mark --mark-or 0x1000 --mark-target CONTINUE";
+    const char *renumbered = "qos.ebt.4.cmd=POSTROUTING --out-interface ath0 -j mark --mark-or 0x2000 --mark-target CONTINUE\n"
+                             "qos.ebt.3.cmd=PREROUTING --in-interface ath0 -j mark --mark-or 0x2000 --mark-target CONTINUE";
+    assert(uc_config_scope_refs(qos, renumbered, NULL, 0, NULL, true));
+    assert(!uc_config_scope(qos, renumbered, NULL, 0, NULL));
+    assert(!uc_config_scope_refs(qos,
+           "qos.ebt.3.cmd=PREROUTING --in-interface ath0 -j mark --mark-or 0x1000 --mark-target CONTINUE\n"
+           "qos.ebt.4.cmd=POSTROUTING --out-interface ath0 -j mark --mark-or 0x2000 --mark-target CONTINUE",
+           NULL, 0, NULL, true));
+    assert(!uc_config_scope_refs(qos,
+           "qos.ebt.3.cmd=PREROUTING --in-interface ath1 -j mark --mark-or 0x2000 --mark-target CONTINUE\n"
+           "qos.ebt.4.cmd=POSTROUTING --out-interface ath0 -j mark --mark-or 0x2000 --mark-target CONTINUE",
+           NULL, 0, NULL, true));
 }

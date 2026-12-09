@@ -22,23 +22,23 @@ I used that project as a protocol reference and worked with Codex on a lightweig
 
 ## Looking for airCube ISP testers
 
-I'd welcome help porting and testing UniCube on the **airCube ISP**. It needs a separate build for that model (the CPU and network stack differ). Use the r25 sysupgrade image below only on the airCube AC. If you volunteer, start with a spare ISP unit, confirm that its serial console works, and have a known-good image and a recovery procedure ready before flashing. Please share the exact model, OpenWrt version, and what you were able to verify.
+I'd welcome help porting and testing UniCube on the **airCube ISP**. It needs a separate build for that model (the CPU and network stack differ). Use the r26 sysupgrade image below only on the airCube AC. If you volunteer, start with a spare ISP unit, confirm that its serial console works, and have a known-good image and a recovery procedure ready before flashing. Please share the exact model, OpenWrt version, and what you were able to verify.
 
 ## Installing from OpenWrt
 
-Download the sysupgrade image and `SHA256SUMS` from the [r18 prerelease](https://github.com/sean-langley/UniCube/releases/tag/v0.2.2-r18).
+Download the sysupgrade image and `SHA256SUMS` from the [r26 prerelease](https://github.com/sean-langley/UniCube/releases/tag/v0.2.2-r26).
 
 **Fresh setup:** The agent starts disabled and needs your controller and device details before adoption. The LAN bridge requests DHCP. A settings-preserving upgrade keeps existing UniCube settings and enrollment.
 
 Use the sysupgrade image on an **airCube AC already running OpenWrt**. Installing OpenWrt from Ubiquiti firmware is outside the scope of this project. The image includes the agent and its provisioning helpers. Managed provisioning requires you to set up enrollment and approved configurations for your own controller.
 
 1. Connect through a wired LAN port. Confirm `cat /tmp/sysinfo/board_name` returns `ubnt,aircube-ac`. Save an OpenWrt configuration backup off the AP and keep a known-good recovery image available.
-2. Verify the image against `SHA256SUMS` on your computer, then copy the sysupgrade image to `/tmp` over SSH. On the AP, run `sysupgrade -T /tmp/unicube-0.2.2-r18-aircube-ac-sysupgrade.bin`. Stop if validation fails. Check memory before staging because `/tmp` uses RAM and loaded radios can leave little headroom.
-3. From wired SSH, run `sysupgrade /tmp/unicube-0.2.2-r18-aircube-ac-sysupgrade.bin` to keep the current configuration. Allow several minutes for the reboot. Reconnect using the existing management address. For a fresh configuration the LAN bridge requests DHCP.
+2. Verify the image against `SHA256SUMS` on your computer, then copy the sysupgrade image to `/tmp` over SSH. On the AP, run `sysupgrade -T /tmp/unicube-0.2.2-r26-aircube-ac-sysupgrade.bin`. Stop if validation fails. Check memory before staging because `/tmp` uses RAM and loaded radios can leave little headroom.
+3. From wired SSH, run `sysupgrade /tmp/unicube-0.2.2-r26-aircube-ac-sysupgrade.bin` to keep the current configuration. Allow several minutes for the reboot. Reconnect using the existing management address. For a fresh configuration the LAN bridge requests DHCP.
 4. Confirm wired SSH and your Wi-Fi interfaces before enrolling or applying settings. If already enrolled in the UniFi UI, verify the existing device returns Online.
 
 The image is AP-focused and ships without LuCI or a local DHCP server. The upstream network supplies DHCP to clients.
 
 ## Development
 
-See the [build and lab guide](docs/development.md), [upstream references and licensing](docs/upstream.md), and [r18 release notes](RELEASE-NOTES.md).
+See the [build and lab guide](docs/development.md), [upstream references and licensing](docs/upstream.md), and [r26 release notes](RELEASE-NOTES.md).

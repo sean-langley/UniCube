@@ -151,7 +151,7 @@ bool uc_wlan_option_scope(const char *baseline, const char *config, const char *
         fields[i] = keys[i];
     for (size_t i = 0; i < count; i++)
         fields[6 + i] = extra[i];
-    if (!uc_config_scope(baseline, config, fields, 6 + count, raw) || strcmp(raw[0], raw[5]) ||
+    if (!uc_config_scope_refs(baseline, config, fields, 6 + count, raw, count == 0) || strcmp(raw[0], raw[5]) ||
         (strcmp(raw[0], "true") && strcmp(raw[0], "false")) ||
         (strcmp(raw[2], "enabled") && strcmp(raw[2], "disabled")) ||
         (strcmp(raw[3], "enabled") && strcmp(raw[3], "disabled")) ||
