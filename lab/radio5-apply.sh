@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
-[ "$#" = 5 ]
-action=$1 channel=$2
+[ "$#" = 5 ] || [ "$#" = 6 ]
+action=$1 channel=$2 channel24=${6:-}
+case "$channel24" in ''|auto|1|6|11) ;; *) exit 2 ;; esac
+if [ -n "$channel24" ]; then
+    [ "$(uci get wireless.radio1.band)" = 2g ]
+    [ "$(uci get wireless.radio1.htmode)" = HT20 ]
+fi
 case "$3" in 11naht40) width=40 ;; 11naht80) width=80 ;; *) exit 2 ;; esac
 case "$channel" in 36|44) ;; *) exit 2 ;; esac
 case "$4 $5" in 'auto 0') power=auto ;; 'custom 12') power=12 ;; *) exit 2 ;; esac
@@ -10,7 +15,7 @@ case "$4 $5" in 'auto 0') power=auto ;; 'custom 12') power=12 ;; *) exit 2 ;; es
 scope=/etc/unicube/wireless-cutover
 candidate=$scope/candidate/wireless
 attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
-live() {
+live5() {
     iw dev | awk -v ch="$channel" -v width="$width" -v power="$power" '
         FILENAME==ARGV[1] { if ($1 ~ /^phy0-ap[0-9]+$/) expected[$1]=1; next }
         /Interface / { iface=$2 }
@@ -24,10 +29,33 @@ live() {
             exit !count
         }' "$scope/interfaces" -
 }
-saved() {
+saved5() {
     [ "$(uci get wireless.radio0.channel)" = "$channel" ] &&
     [ "$(uci get wireless.radio0.htmode)" = "VHT$width" ] &&
     [ "${power#auto}" = "$(uci -q get wireless.radio0.txpower || :)" ]
+}
+live24() {
+    [ -z "$channel24" ] && return 0
+    iw dev | awk -v ch="$channel24" '
+        FILENAME==ARGV[1] { if ($1 ~ /^phy1-ap[0-9]+$/) expected[$1]=1; next }
+        /Interface / { iface=$2 }
+        /channel / && $6==20 && (ch=="auto" || $2==ch) { ok[iface]=1 }
+        END {
+            for (iface in expected) { count++; if (!ok[iface]) exit 1 }
+            exit !count
+        }' "$scope/interfaces" -
+}
+saved24() {
+    [ -z "$channel24" ] || [ "$(uci get wireless.radio1.channel)" = "$channel24" ]
+}
+live() { live5 && live24; }
+saved() { saved5 && saved24; }
+wait_live() {
+    for n in $(seq 1 30); do
+        if "$@"; then return 0; fi
+        sleep 1
+    done
+    return 1
 }
 case "$action" in
     health) saved && live && exec "$attest" --attest-wlans; exit 1 ;;
@@ -51,38 +79,87 @@ iw phy phy0 channels | awk -v ch="$channel" -v width="$width" '
     row==low && width==40 && /Channel widths:.*HT40\+/ {ok[row]=1}
     row==high && width==40 && /Channel widths:.*HT40-/ {ok[row]=1}
     END {for (f=low;f<=high;f+=20) if (!ok[f]) exit 1; exit bad}'
+if [ -n "$channel24" ] && [ "$channel24" != auto ]; then
+    iw phy phy1 channels | awk -v freq="$((2407 + 5 * channel24))" '
+        /MHz \[/ {row=($2==freq)}
+        row && tolower($0) ~ /disabled|radar|no ir/ {bad=1}
+        row && /Channel widths:.*20MHz/ {ok=1}
+        END {exit !(ok && !bad)}'
+fi
 failure=/tmp/unicube-radio5-failure
-request="$channel $width $power"
+request="$channel $width $power${channel24:+ $channel24}"
 [ ! -f "$failure" ] || [ "$(cat "$failure")" != "$request" ]
 work=$(mktemp -d /tmp/unicube-radio5.XXXXXX)
 cp -p "$candidate" "$work/wireless"
 restart() {
-    wifi down radio0 || return 1
+    radio=$1
+    wifi down "radio$radio" || return 1
     for n in $(seq 1 25); do
-        if ! iw dev | grep -Eq 'Interface phy0-ap[0-9]+$'; then
-            wifi up radio0
+        if ! iw dev | grep -Eq "Interface phy$radio-ap[0-9]+\$"; then
+            wifi up "radio$radio"
             return
         fi
         sleep 1
     done
     return 1
 }
+radio_ready() {
+    ubus -t 2 call "hostapd.phy$1-ap0" get_status 2>/dev/null |
+        jsonfilter -e '@.status' 2>/dev/null | grep -qx ENABLED
+}
+pilot=/tmp/unicube-options-pilot/pilot/second.conf
+pilot_active=0
+if [ -L /sys/class/net/br-lan/brif/uc-test1 ]; then
+    [ -f "$pilot" ] && grep -Fxq interface=uc-test1 "$pilot"
+    pilot_active=1
+fi
+restore_pilot() {
+    [ "$pilot_active" = 1 ] || return 0
+    if [ ! -e /sys/class/net/uc-test1 ]; then
+        ubus -t 5 call hostapd config_add "{\"iface\":\"phy1\",\"config\":\"$pilot\"}" >/dev/null || return 1
+    fi
+    [ -L /sys/class/net/br-lan/brif/uc-test1 ] &&
+        ubus -t 5 call hostapd.uc-test1 get_status |
+        jsonfilter -e '@.status' | grep -qx ENABLED
+}
 rollback() {
     uci -q revert wireless || :
     cp -p "$work/wireless" /etc/config/wireless.radio5-next &&
     mv -f /etc/config/wireless.radio5-next /etc/config/wireless &&
-    cp -p "$work/wireless" "$candidate" && restart
+    cp -p "$work/wireless" "$candidate" || return 1
+    restored=0
+    if [ "$changed5" = 1 ]; then
+        restart 0 && wait_live radio_ready 0 || restored=1
+    fi
+    if [ "$changed24" = 1 ]; then
+        restart 1 && wait_live radio_ready 1 || restored=1
+    fi
+    wait_live "$attest" --attest-wlans && restore_pilot && [ "$restored" = 0 ]
 }
+changed5=0
+changed24=0
 success=0
 trap 'if [ "$success" = 0 ]; then
     printf "%s\n" "$request" >"$failure"
     rollback || logger -t unicube "5 GHz rollback failed"
 fi; rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-uci set "wireless.radio0.channel=$channel"
-uci set "wireless.radio0.htmode=VHT$width"
-if [ "$power" = auto ]; then uci -q delete wireless.radio0.txpower || :; else uci set "wireless.radio0.txpower=$power"; fi
-restart
+if ! { saved5 && live5; }; then
+    uci set "wireless.radio0.channel=$channel"
+    uci set "wireless.radio0.htmode=VHT$width"
+    if [ "$power" = auto ]; then uci -q delete wireless.radio0.txpower || :; else uci set "wireless.radio0.txpower=$power"; fi
+    changed5=1
+    restart 0
+    wait_live live5
+    wait_live radio_ready 0
+fi
+if ! { saved24 && live24; }; then
+    uci set "wireless.radio1.channel=$channel24"
+    changed24=1
+    restart 1
+    wait_live live24
+    restore_pilot
+fi
 for n in $(seq 1 30); do
     if live && "$attest" --attest-wlans; then
         uci commit wireless

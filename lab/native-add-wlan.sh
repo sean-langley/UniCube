@@ -27,12 +27,13 @@ if [ "$1" = --remove ]; then
 fi
 case "$1" in --create|--check) ;; *) exit 2 ;; esac
 min_rssi=0
+security=psk
 case "$#" in
     1) hidden=0 dtim=2 uapsd=0 pmf=0 ;;
     5) hidden=$2 dtim=$3 uapsd=$4 pmf=$5
        min_rssi=$(sed -n 's/^bss_min_assoc_rssi=//p' "$config" 2>/dev/null || :)
        min_rssi=${min_rssi:-0} ;;
-    6) hidden=$2 dtim=$3 uapsd=$4 pmf=$5; min_rssi=$6 ;;
+    6|7) hidden=$2 dtim=$3 uapsd=$4 pmf=$5; min_rssi=$6; security=${7:-psk} ;;
     *) exit 2 ;;
 esac
 case "$hidden:$uapsd:$pmf" in
@@ -65,16 +66,53 @@ if [ "${#key}" = 64 ]; then
     case "$key" in *[!0-9a-fA-F]*) exit 2;; esac
     credential=wpa_psk
 fi
+case "$security:$pmf" in
+    psk:0) akm=WPA-PSK ;;
+    psk:1) akm='WPA-PSK WPA-PSK-SHA256' ;;
+    psk:2) akm=WPA-PSK-SHA256 ;;
+    sae:2) akm=SAE ;;
+    mixed:1) akm='WPA-PSK SAE' ;;
+    *) exit 2 ;;
+esac
+[ "$security" = psk ] || [ "$credential" = wpa_passphrase ]
+# GET_CONFIG can include credentials. Keep only the named public fields
+# inside the pipeline and never print the response.
+live_identity() {
+    [ -L "$member" ] &&
+    [ "$(sed -n 's/^bridge=//p' "$config")" = br-lan ] || return 1
+    status=$(ubus -t 5 call hostapd.uc-test1 get_status) || return 1
+    [ "$(printf '%s' "$status" | jsonfilter -e '@.status')" = ENABLED ] &&
+    [ "$(printf '%s' "$status" | jsonfilter -e '@.phy')" = phy1 ] &&
+    [ "$(printf '%s' "$status" | jsonfilter -e '@.ssid')" = "$ssid" ] || return 1
+    hostapd_cli -i "$iface" get_config | awk -v akm="$akm" '
+        $0=="wpa=2" {wpa++}
+        /^key_mgmt=/ {
+            line=substr($0,10)
+            n=split(line, actual, " ")
+            m=split(akm, expected, " ")
+            if (n==m) {
+                for (i in actual) found[actual[i]]++
+                good=1
+                for (i in expected) if (found[expected[i]]!=1) good=0
+                auth+=good
+            }
+        }
+        $0=="rsn_pairwise_cipher=CCMP" {cipher++}
+        END {exit !(wpa==1 && auth==1 && cipher==1)}'
+}
 [ "$ssid" != "$(sed -n 's/^ssid=//p' "$root/pilot/test.conf" 2>/dev/null || :)" ]
 "$root/health" "$iface"
 existing=0
 if [ -e "$device" ]; then
     [ -f "$config" ] && [ -L "$member" ] &&
-        grep -Fxq "ssid=$ssid" "$config" &&
+        grep -Fxq "interface=$iface" "$config" &&
+        grep -Fxq "bridge=br-lan" "$config" &&
         [ "$(sed -n "s/^$credential=//p" "$config")" = "$key" ] &&
         [ "$(ubus -t 5 call hostapd.uc-test1 get_status | jsonfilter -e '@.status')" = ENABLED ] &&
-        iw dev "$iface" info | grep -Fqx "$(printf '\tssid %s' "$ssid")" || exit 1
-    if [ "$#" = 1 ] || options_match; then exit 0; fi
+        iw dev "$iface" info | grep -Fqx "$(printf '\tssid %s' "$(sed -n 's/^ssid=//p' "$config")")" || exit 1
+    if [ "$#" = 1 ]; then grep -Fxq "ssid=$ssid" "$config"; exit; fi
+    if options_match && live_identity; then exit 0; fi
+    if [ "$#" != 7 ]; then grep -Fxq "ssid=$ssid" "$config" || exit 1; fi
     existing=1
 else
     [ ! -e "$config" ]
@@ -142,15 +180,8 @@ CONF
             "$hidden" "$dtim" "$uapsd" "$pmf"
         if [ "$min_rssi" != 0 ]; then printf 'bss_min_assoc_rssi=%s\n' "$min_rssi"; fi
     fi
-    if [ "$pmf" = 0 ]; then
-        printf 'wpa_key_mgmt=WPA-PSK\n'
-    else
-        if [ "$pmf" = 2 ]; then
-            printf 'wpa_key_mgmt=WPA-PSK-SHA256\n'
-        else
-            printf 'wpa_key_mgmt=WPA-PSK WPA-PSK-SHA256\n'
-        fi
-    fi
+    printf 'wpa_key_mgmt=%s\n' "$akm"
+    if [ "$security" != psk ]; then printf 'sae_require_mfp=1\n'; fi
     printf 'ssid=%s\n%s=%s\n' "$ssid" "$credential" "$key"
 } > "$config"
 if [ -f "$root/second-bssid" ]; then
@@ -166,6 +197,7 @@ for n in 1 2 3 4 5; do
     if [ -L "$member" ] &&
         [ "$(ubus -t 5 call hostapd.uc-test1 get_status | jsonfilter -e '@.status')" = ENABLED ] &&
         iw dev "$iface" info | grep -Fqx "$(printf '\tssid %s' "$ssid")" &&
+        { [ "$#" = 1 ] || live_identity; } &&
         "$root/health" "$iface"; then
         committed=1
         exit 0

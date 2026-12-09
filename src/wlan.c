@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "wlan.h"
+#include "config-scope.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Read an exact field and reject duplicate definitions. */
@@ -129,7 +131,8 @@ bool uc_wlan_key(const char *config, const char *ssid, const char *radio, char k
 }
 
 /* Only the four test-BSS options may vary from its enrolled configuration. */
-bool uc_wlan_test_options(const char *baseline, const char *config, const char *ssid,
+bool uc_wlan_option_scope(const char *baseline, const char *config, const char *ssid,
+                          const char *const extra[], size_t count, char raw[][16],
                           char values[5][16])
 {
     char wlan[24], aaa[24], keys[6][48], mode[16];
@@ -141,28 +144,14 @@ bool uc_wlan_test_options(const char *baseline, const char *config, const char *
     snprintf(keys[3], sizeof(keys[3]), "%s.pmf.status=", aaa);
     snprintf(keys[4], sizeof(keys[4]), "%s.pmf.mode=", aaa);
     snprintf(keys[5], sizeof(keys[5]), "%s.hide_ssid=", aaa);
-    char raw[6][16] = {{0}};
-    unsigned seen = 0;
-    while (*baseline && *config) {
-        size_t a = strcspn(baseline, "\n"), b = strcspn(config, "\n");
-        size_t field = 0;
-        while (field < 6 && strncmp(baseline, keys[field], strlen(keys[field])))
-            field++;
-        if (field == 6) {
-            if (a != b || memcmp(baseline, config, a))
-                return false;
-        } else {
-            size_t k = strlen(keys[field]);
-            if ((seen & (1u << field)) || b <= k || b - k >= sizeof(raw[0]) ||
-                memcmp(config, keys[field], k))
-                return false;
-            seen |= 1u << field;
-            memcpy(raw[field], config + k, b - k);
-        }
-        baseline += a + (baseline[a] == '\n');
-        config += b + (config[b] == '\n');
-    }
-    if (*baseline || *config || seen != 63 || strcmp(raw[0], raw[5]) ||
+    if (count > 5)
+        return false;
+    const char *fields[11];
+    for (size_t i = 0; i < 6; i++)
+        fields[i] = keys[i];
+    for (size_t i = 0; i < count; i++)
+        fields[6 + i] = extra[i];
+    if (!uc_config_scope(baseline, config, fields, 6 + count, raw) || strcmp(raw[0], raw[5]) ||
         (strcmp(raw[0], "true") && strcmp(raw[0], "false")) ||
         (strcmp(raw[2], "enabled") && strcmp(raw[2], "disabled")) ||
         (strcmp(raw[3], "enabled") && strcmp(raw[3], "disabled")) ||
@@ -180,6 +169,128 @@ bool uc_wlan_test_options(const char *baseline, const char *config, const char *
     strcpy(values[3], mode);
     values[4][0] = 0;
     return true;
+}
+
+static bool pilot_security(const char *config, const char *row, const char *key,
+                           char mode[16])
+{
+    char akm[24], sae_key[65];
+    if (!get(config, row, "wpa.key.1.mgmt", akm, sizeof(akm)))
+        return false;
+    if (!strcmp(akm, "WPA-PSK")) {
+        strcpy(mode, "psk");
+        return true;
+    }
+    if (strcmp(akm, "SAE") || !equals(config, row, "wpa3.support", "enabled") ||
+        !equals(config, row, "wpa3.ft.status", "disabled"))
+        return false;
+    if (equals(config, row, "wpa3.transition", "enabled")) {
+        strcpy(mode, "mixed");
+        return true;
+    }
+    if (!equals(config, row, "wpa3.transition", "disabled") ||
+        !equals(config, row, "sae.psk.1.mac", "ff:ff:ff:ff:ff:ff") ||
+        !get(config, row, "sae.psk.1.psk", sae_key, sizeof(sae_key)) ||
+        strcmp(sae_key, key))
+        return false;
+    strcpy(mode, "sae");
+    return true;
+}
+
+/* Normalize pilot-specific identity in the incoming copy. The caller
+ * still compares every other record with the approved inventory. */
+bool uc_wlan_pilot_edit(const char *baseline, char *incoming, const char *original,
+                       char requested[33], char values[5][16])
+{
+    char wlan[24], aaa[24], name[33], other[33], keys[2][32], mode[16];
+    if (!find_wlan(baseline, original, "wifi0", wlan, aaa) ||
+        !get(incoming, wlan, "ssid", name, sizeof(name)) ||
+        !get(incoming, aaa, "ssid", other, sizeof(other)) ||
+        !uc_lab_ssid(name) || strcmp(name, other))
+        return false;
+    char key[65];
+    if (!get(baseline, aaa, "wpa.psk", key, sizeof(key)) ||
+        !pilot_security(incoming, aaa, key, mode))
+        return false;
+    unsigned credential_records = 0;
+    snprintf(keys[0], sizeof(keys[0]), "%s.ssid=", wlan);
+    snprintf(keys[1], sizeof(keys[1]), "%s.ssid=", aaa);
+    char *normalized = malloc(strlen(incoming) + 65);
+    if (!normalized)
+        return false;
+    char *out = normalized;
+    for (const char *line = incoming; *line;) {
+        size_t len = strcspn(line, "\n");
+        for (size_t i = 0; i < 2; i++) {
+            size_t k = strlen(keys[i]);
+            if (len > k && !memcmp(line, keys[i], k)) {
+                memcpy(out, line, k);
+                out += k;
+                memcpy(out, original, strlen(original));
+                out += strlen(original);
+                goto next_record;
+            }
+        }
+        size_t row_len = strlen(aaa);
+        if (strcmp(mode, "psk") && len > row_len && line[row_len] == '.' &&
+            !memcmp(line, aaa, row_len)) {
+            const char *field = line + row_len + 1;
+            size_t field_len = len - row_len - 1;
+            const char *const optional[] = {
+                "wpa3.support=enabled", "wpa3.ft.status=disabled",
+                !strcmp(mode, "mixed") ? "wpa3.transition=enabled" : "wpa3.transition=disabled",
+                "sae.anti_clogging=5", "sae.sync=5"
+            };
+            for (size_t i = 0; i < sizeof(optional) / sizeof(optional[0]); i++)
+                if (field_len == strlen(optional[i]) && !memcmp(field, optional[i], field_len))
+                    goto skip_record;
+            if (!strcmp(mode, "sae") &&
+                (!strncmp(field, "sae.psk.1.psk=", 14) ||
+                 !strncmp(field, "sae.psk.1.mac=", 14)))
+                goto skip_record;
+            if (!strncmp(field, "wpa.psk=", 8)) {
+                if (++credential_records > 2 || field_len != strlen(key) + 8 ||
+                    memcmp(field + 8, key, field_len - 8))
+                    goto invalid;
+                if (credential_records > 1)
+                    goto skip_record;
+            }
+            if (!strncmp(field, "wpa.key.1.mgmt=", 15)) {
+                out += sprintf(out, "%s.wpa.key.1.mgmt=WPA-PSK", aaa);
+                goto next_record;
+            }
+        }
+        memcpy(out, line, len);
+        out += len;
+next_record:
+        line += len;
+        if (*line)
+            *out++ = *line++;
+        continue;
+skip_record:
+        line += len + (line[len] == '\n');
+    }
+    *out = '\0';
+    bool ok = uc_wlan_test_options(baseline, normalized, original, values);
+    free(normalized);
+    if (ok && ((!strcmp(mode, "sae") && strcmp(values[3], "2")) ||
+               (!strcmp(mode, "mixed") && strcmp(values[3], "1"))))
+        return false;
+    if (ok) {
+        strcpy(requested, name);
+        strcpy(values[4], mode);
+    }
+    return ok;
+invalid:
+    free(normalized);
+    return false;
+}
+
+bool uc_wlan_test_options(const char *baseline, const char *config, const char *ssid,
+                          char values[5][16])
+{
+    char raw[6][16];
+    return uc_wlan_option_scope(baseline, config, ssid, NULL, 0, raw, values);
 }
 
 bool uc_wlan_identity(const char *config, const char *ssid, const char *radio,

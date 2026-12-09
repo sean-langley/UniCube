@@ -1,16 +1,14 @@
-# UniCube v0.2.2-r24 prerelease
+# UniCube v0.2.2-r25 prerelease
 
-r24 brings the tested radio provisioning changes and pilot Wi-Fi options into the full airCube AC image. UniCube presents as an AC In-Wall for the closest fit to its switch ports.
+UniCube runs on the airCube AC and presents it to UniFi as an AC In-Wall for the closest switch-port match.
 
-- The 2.4 GHz radio supports Auto and channels 1, 6, and 11 at 20 MHz in the validated scope. The 5 GHz path supports channels 36 and 44, widths of 40 and 80 MHz, and Auto or 12 dBm transmit power in the validated scope. The agent serializes radio restarts and checks the approved Wi-Fi inventory before acknowledging a change. A forced 5 GHz apply failure restored the previous settings.
-- On the Bedroom AP-only WPA2 pilot, UniFi applied hidden SSID, DTIM, U-APSD, and optional PMF. A client negotiated PMF, and a forced replacement failure restored the previous pilot settings.
-- The patched hostapd supports a local per-SSID association threshold. On the pilot, a client measured at −51 dBm connected with the threshold at −75 dBm and was rejected at −20 dBm. It reconnected after restoration to −75 dBm. UniFi's radio-wide Minimum RSSI control is separate.
-- The full image was flashed over wired SSH. Bedroom AP returned Online with its existing enrollment and all three production SSIDs. The pilot returned with its saved threshold. Port Manager showed the read-only GbE uplink to the upstream switch.
+- Options Pilot can be renamed and switched between WPA2, WPA3-Personal (SAE), and mixed WPA2/WPA3 from UniFi within its approved WLAN configuration. The agent verifies the live SSID, radio, bridge, and authentication before acknowledging the push.
+- A forced failure during a UniFi-triggered WPA3 apply restored WPA2 with optional PMF and withheld acknowledgment. This rollback was tested before flashing the final image.
+- A single UniFi push changed both radio channels with Options Pilot active. The agent checked the pilot's applied options, and the original channels were restored through UniFi. A separate forced radio transaction verified rollback on both bands.
+- The full r25 image was flashed over wired SSH. Bedroom AP returned Online with its existing enrollment, three production SSIDs, and the read-only GbE uplink. On installed r25, Options Pilot applied and acknowledged WPA3-only and mixed WPA2/WPA3 from UniFi, then returned to WPA2 with optional PMF. Fresh client handshakes in both modes were outside the post-flash test.
 
 ## Current limits
 
-Provisioning still requires a locally approved controller baseline. The supported radio and pilot option values above can change without approving each push when the rest of the configuration matches that baseline. Other changes can still require a matching profile. The private pilot baseline and credentials are site-specific.
+The approved site baseline still guards unrelated settings. Options Pilot and its credentials are site-specific. Per-SSID Minimum RSSI remains local. General SSID creation, guest VLAN isolation, and broader port profiles remain limited. Physical tagged forwarding on Port 2 is unverified.
 
-Tagged Port 2 provisioning has been applied, with physical forwarding still unverified. Guest VLAN isolation and guest DHCP were outside this test. UniFi's firmware offers do not install firmware on the device.
-
-Use the sysupgrade image on an **airCube AC already running OpenWrt**. Back up the settings, verify the image against `SHA256SUMS`, and upgrade over wired SSH with settings preserved. The airCube ISP requires a separate build. See the [project README](https://github.com/sean-langley/UniCube#installing-from-openwrt).
+Use the sysupgrade image on an **airCube AC already running OpenWrt**. Back up the settings, verify `SHA256SUMS`, and upgrade over wired SSH with settings preserved. The airCube ISP requires a separate build. See the [project README](https://github.com/sean-langley/UniCube#installing-from-openwrt).

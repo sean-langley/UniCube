@@ -22,7 +22,7 @@ I used that project as a protocol reference and worked with Codex on a lightweig
 
 ## Looking for airCube ISP testers
 
-I'd welcome help porting and testing UniCube on the **airCube ISP**. It needs a separate build for that model (the CPU and network stack differ). Use the r24 sysupgrade image below only on the airCube AC. If you volunteer, start with a spare ISP unit, confirm that its serial console works, and have a known-good image and a recovery procedure ready before flashing. Please share the exact model, OpenWrt version, and what you were able to verify.
+I'd welcome help porting and testing UniCube on the **airCube ISP**. It needs a separate build for that model (the CPU and network stack differ). Use the r25 sysupgrade image below only on the airCube AC. If you volunteer, start with a spare ISP unit, confirm that its serial console works, and have a known-good image and a recovery procedure ready before flashing. Please share the exact model, OpenWrt version, and what you were able to verify.
 
 ## Installing from OpenWrt
 

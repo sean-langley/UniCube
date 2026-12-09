@@ -19,18 +19,26 @@ case "${1:-}" in
             printf '%s\n' '#!/bin/sh' 'exec /usr/libexec/unicube-lab/attest-five-wlans.sh --attest-wlans' >"$root/health"
             chmod 700 "$root/health"
         fi
+        requested_ssid=${7:-}
+        security=${6:-psk}
         min_rssi=$(cat /etc/unicube/native-pilot/options-min-rssi 2>/dev/null || printf 0)
         if [ "$1" = --health-wlan-options ]; then
             set -- --check "$2" "$3" "$4" "$5" "$min_rssi"
         else
             set -- --create "$2" "$3" "$4" "$5" "$min_rssi"
         fi
-        exec "$root/native-add-wlan.sh" "$@" </etc/unicube/native-pilot/options-input
+        input=/etc/unicube/native-pilot/options-input
+        if [ -n "$requested_ssid" ]; then
+            { printf '%s\n' "$requested_ssid"; sed -n '2p' "$input"; } |
+                "$root/native-add-wlan.sh" "$@" "$security"
+            exit
+        fi
+        exec "$root/native-add-wlan.sh" "$@" <"$input"
         ;;
     --management-radio5|--health-radio5)
         mode=apply
         [ "$1" != --health-radio5 ] || mode=health
-        exec /usr/libexec/unicube-lab/radio5-apply.sh "$mode" "$2" "$3" "$4" "$5"
+        exec /usr/libexec/unicube-lab/radio5-apply.sh "$mode" "$2" "$3" "$4" "$5" "${6:-}"
         ;;
     --management-channel1) exec /usr/libexec/unicube-lab/channel6-trial.sh trial 1 ;;
     --management-channel11) exec /usr/libexec/unicube-lab/channel6-trial.sh trial 11 ;;
