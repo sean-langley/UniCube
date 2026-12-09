@@ -32,7 +32,7 @@ install -D -m 755 "$source_dir/openwrt/files/unicube.init" "$root/etc/init.d/uni
 install -D -m 600 "$source_dir/openwrt/files/unicube.config" "$root/etc/config/unicube"
 install -D -m 644 "$source_dir/openwrt/files/keep-unicube" "$root/lib/upgrade/keep.d/unicube"
 install -D -m 755 "$source_dir/lab/unicube-isolated-wlan.init" "$root/etc/init.d/unicube-isolated-wlan"
-for script in isolated-wlan.sh managed-wlan.sh restore-isolated-wlan.sh wlan-state.sh native-wlan.sh native-add-wlan.sh native-dual-wlan.sh second-security.sh attest-five-wlans.sh management-dispatch.sh management-rollback.sh vlan99-trial.sh radio40-trial.sh lock-ap-live.sh lock-ap-state.sh; do
+for script in isolated-wlan.sh managed-wlan.sh restore-isolated-wlan.sh wlan-state.sh native-wlan.sh native-add-wlan.sh native-dual-wlan.sh second-security.sh attest-five-wlans.sh management-dispatch.sh management-rollback.sh vlan99-trial.sh radio40-trial.sh power12-trial.sh channel44-trial.sh lock-ap-live.sh lock-ap-state.sh; do
     install -D -m 755 "$source_dir/lab/$script" "$root/usr/libexec/unicube-lab/$script"
 done
 mkdir -p "$metadata"
@@ -44,12 +44,12 @@ if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
     find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 fi
 fakeroot -- sh -c 'chown -Rh 0:0 "$1"; shift; exec "$@"' sh "$root" \
-    "$apk" mkpkg --info name:unicube --info version:0.2.2-r19 \
+    "$apk" mkpkg --info name:unicube --info version:0.2.2-r20 \
     --info arch:mips_24kc --info license:GPL-2.0-or-later \
     --info 'description:UniCube native AirCube inform agent' \
     --info 'depends:hostapd-utils libc libgcc1 libmbedtls21 libjson-c5 zlib' \
-    --files "$root" --output "$out/unicube-0.2.2-r19-mips_24kc.apk"
+    --files "$root" --output "$out/unicube-0.2.2-r20-mips_24kc.apk"
 install -m 755 unicube "$out/unicube-mips_24kc"
 "$tools-readelf" -h -A -d -l unicube |
     awk '/Class:|Data:|Machine:|Flags:|interpreter:|NEEDED|ISA:|FP ABI:/'
-wc -c "$out/unicube-mips_24kc" "$out/unicube-0.2.2-r19-mips_24kc.apk"
+wc -c "$out/unicube-mips_24kc" "$out/unicube-0.2.2-r20-mips_24kc.apk"

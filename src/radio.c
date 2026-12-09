@@ -511,6 +511,16 @@ void uc_radio_stats(struct json_object *root, const char *managed_ssid, const ch
         if (settings) {
             json_object_object_add(settings, "channel", json_object_new_int((int)radio->number));
             json_object_object_add(settings, "ht", json_object_new_string(width));
+            /* UniFi needs a nonempty range to enable its custom power control.
+             * Use a conservative ceiling from the operating radio and never
+             * replace an explicitly supplied capability. */
+            struct json_object *limit;
+            if (radio->has_power && radio->power >= 4 &&
+                !json_object_object_get_ex(settings, "max_txpower", &limit)) {
+                json_object_object_add(settings, "min_txpower", json_object_new_int(4));
+                json_object_object_add(settings, "max_txpower",
+                                       json_object_new_int(radio->power < 22 ? radio->power : 22));
+            }
             /* The AirCube's 5 GHz QCA988x is an 802.11ac radio. */
             if (band == 1)
                 json_object_object_add(settings, "is_11ac", json_object_new_boolean(true));

@@ -1,15 +1,15 @@
-# UniCube v0.2.2-r19 beta
+# UniCube v0.2.2-r20 beta
 
-## UniFi firmware offers
+- Fixes permission errors when hostapd reloads a radio with generated MAC access lists. The files are readable by the network service group, with their existing entries preserved.
+- Treats retained numeric transmit power as inactive when UniFi requests Auto. This lets UniCube acknowledge the approved channel 36 configuration after a channel trial.
+- Adds guarded 5 GHz channel 44 and 12 dBm trials for explicitly approved AirCube AC configurations. These trials revert automatically and do not commit wireless settings.
 
-UniCube records the offered AC In-Wall version from an authenticated UniFi update or Revert request and reports it as the emulated device version. If UniFi sends `unknown`, UniCube reads the version from the AC In-Wall firmware filename. It does not download or install the offered firmware, and it resets only the uptime shown to UniFi. The installed OpenWrt and UniCube versions are independent of the version shown in UniFi. Use an airCube AC UniCube sysupgrade image for actual firmware updates.
+## Verified on hardware
 
-Verified with r19 running from RAM on an enrolled airCube AC. Revert changed the version shown in UniFi to 6.7.35. The subsequent update offer changed it to 6.8.2, cleared Update Available, and returned the AP to Online. No retry was observed during the test. Scheduled auto-update retries were outside the test.
+- In the live channel trial, UniFi showed the AP Online on channel 44 at 80 MHz. The watchdog restored channel 36, and the corrected agent acknowledged the rollback configuration. This channel trial used a temporary agent before flashing the full image.
+- After a settings-preserving flash to r20, wired SSH and all three SSIDs came back. UniFi required re-adoption even though the prior session file was preserved. After re-adoption and correcting the local launcher to use the persistent session path, the AP returned Online. Port Manager showed the uplink as read-only at GbE.
+- On the installed r20 image, an approved 12 dBm push set both 5 GHz interfaces to 12 dBm. Automatic rollback restored Auto and both interfaces returned to 23 dBm on the test unit. UniFi remained Online on channel 36 at 80 MHz.
 
-## Full image verification
+## Installing
 
-After a settings-preserving wired upgrade to r19, the airCube AC returned Online under its existing UniFi enrollment. Wired SSH returned at the same static address and all three production SSIDs were up across the expected five interfaces. Network, wireless, SSH, and enrollment files matched their pre-flash checksums.
-
-## Upgrading
-
-Use the sysupgrade image with settings preserved over wired SSH on an airCube AC already running OpenWrt. Verify the image against `SHA256SUMS` and back up the configuration before upgrading. See the [project README](https://github.com/sean-langley/UniCube#installing-from-openwrt) for installation details and feature limits.
+Use the sysupgrade image over wired SSH on an airCube AC already running OpenWrt. Back up the configuration and verify `SHA256SUMS` before upgrading. The radio trials are scoped and temporary. They require a matching locally approved controller profile. See the [project README](https://github.com/sean-langley/UniCube#installing-from-openwrt) for installation details.

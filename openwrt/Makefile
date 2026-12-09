@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=unicube
 PKG_VERSION:=0.2.2
-PKG_RELEASE:=19
+PKG_RELEASE:=20
 PKG_LICENSE:=GPL-2.0-or-later
 PKG_LICENSE_FILES:=LICENSE
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
@@ -44,7 +44,7 @@ define Package/unicube/install
 	$(INSTALL_BIN) ./files/unicube.init $(1)/etc/init.d/unicube
 	$(INSTALL_BIN) ../lab/unicube-isolated-wlan.init $(1)/etc/init.d/unicube-isolated-wlan
 	$(INSTALL_BIN) ../lab/isolated-wlan.sh ../lab/managed-wlan.sh ../lab/restore-isolated-wlan.sh ../lab/wlan-state.sh $(1)/usr/libexec/unicube-lab/
-	$(INSTALL_BIN) ../lab/native-wlan.sh ../lab/native-add-wlan.sh ../lab/native-dual-wlan.sh ../lab/second-security.sh ../lab/attest-five-wlans.sh ../lab/management-dispatch.sh ../lab/management-rollback.sh ../lab/vlan99-trial.sh ../lab/radio40-trial.sh ../lab/lock-ap-live.sh ../lab/lock-ap-state.sh $(1)/usr/libexec/unicube-lab/
+	$(INSTALL_BIN) ../lab/native-wlan.sh ../lab/native-add-wlan.sh ../lab/native-dual-wlan.sh ../lab/second-security.sh ../lab/attest-five-wlans.sh ../lab/management-dispatch.sh ../lab/management-rollback.sh ../lab/vlan99-trial.sh ../lab/radio40-trial.sh ../lab/power12-trial.sh ../lab/channel44-trial.sh ../lab/lock-ap-live.sh ../lab/lock-ap-state.sh $(1)/usr/libexec/unicube-lab/
 endef
 
 $(eval $(call BuildPackage,unicube))

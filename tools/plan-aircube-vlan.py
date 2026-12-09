@@ -125,10 +125,36 @@ def staged_switch_batch(inventory, vlan, downstream_port):
     return "\n".join(commands) + "\n"
 
 
+def tagged_profile(inventory, vlans, downstream_port):
+    """Plan tagged transit on a spare LAN port while retaining native VLAN 1."""
+    if not vlans or len(vlans) != len(set(vlans)):
+        raise Rejected("the profile requires distinct tagged VLAN IDs")
+    if downstream_port not in (3, 5):
+        raise Rejected("select AirCube switch port 3 or 5")
+    rows = []
+    for vid in sorted(vlans):
+        row = preview(inventory, vid, downstream_port)["switch_vlan"]
+        # Transit between the designated uplink and spare LAN port stays in hardware.
+        row["ports"] = ["2t", f"{downstream_port}t"]
+        rows.append(row)
+    return {
+        "preview_only": True,
+        "native_vlan": 1,
+        "downstream_hardware_port": downstream_port,
+        "switch_vlans": rows,
+        "rollback": {"remove_added_slots": sorted(vlans),
+                     "verify_baseline_vlans": [1, 2], "verify_baseline_pvids": PVIDS},
+        "requires": ["upstream switch already permits the tagged VLANs",
+                     "independent wired management and rollback before live apply"],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inventory", type=Path)
-    parser.add_argument("--vlan", type=int, required=True)
+    parser.add_argument("--vlan", type=int, action="append", required=True)
+    parser.add_argument("--tagged-profile", action="store_true",
+                        help="preview tagged transit while retaining native VLAN 1")
     parser.add_argument("--downstream-port", type=int,
                         help="plan for a direct laptop on a verified spare hardware port")
     parser.add_argument("--uci-batch", action="store_true",
@@ -136,10 +162,18 @@ def main():
     args = parser.parse_args()
     try:
         inventory = args.inventory.read_text()
-        if args.uci_batch:
-            print(staged_switch_batch(inventory, args.vlan, args.downstream_port), end="")
+        if args.tagged_profile:
+            if args.uci_batch:
+                raise Rejected("tagged profile support is preview-only")
+            print(json.dumps(tagged_profile(inventory, args.vlan, args.downstream_port), indent=2))
             return
-        result = preview(inventory, args.vlan, args.downstream_port)
+        if len(args.vlan) != 1:
+            raise Rejected("multiple VLAN IDs require --tagged-profile")
+        vlan = args.vlan[0]
+        if args.uci_batch:
+            print(staged_switch_batch(inventory, vlan, args.downstream_port), end="")
+            return
+        result = preview(inventory, vlan, args.downstream_port)
     except ValueError as error:
         parser.exit(1, f"Rejected: {error}\n")
     print(json.dumps(result, indent=2))

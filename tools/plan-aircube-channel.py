@@ -54,7 +54,7 @@ def usable_block(channels, band, block, mode, width):
     return True
 
 
-def preview(inventory, band, target, target_width=None):
+def preview(inventory, band, target, target_width=None, target_power=None):
     radio, phy = RADIOS[band]
     if re.findall(r"^board: (.+)$", inventory, re.M) != ["ubnt,aircube-ac"]:
         raise Rejected("expected AirCube AC inventory")
@@ -116,7 +116,32 @@ def preview(inventory, band, target, target_width=None):
     if requested is None:
         raise Rejected("requested channel or its full width is outside the verified non-DFS plan")
 
-    changed = (target, target_width) != (current, width)
+    stage, rollback = [], []
+    if target != current:
+        stage.append(f"set wireless.{radio}.channel={target}")
+        rollback.append(f"set wireless.{radio}.channel={current}")
+    if target_mode != mode:
+        stage.append(f"set wireless.{radio}.htmode={target_mode}")
+        rollback.append(f"set wireless.{radio}.htmode={mode}")
+
+    power = None
+    if target_power is not None:
+        saved_power = re.findall(rf"^wireless\.{radio}\.txpower='([^']+)'$", inventory, re.M)
+        if len(saved_power) > 1 or (saved_power and not re.fullmatch(r"[0-9]{1,2}", saved_power[0])):
+            raise Rejected("saved transmit power is ambiguous")
+        ceilings = [float(re.search(r"Maximum TX power: ([0-9.]+) dBm", channels[ch][2])[1])
+                    for ch in requested]
+        ceiling = min(ceilings)
+        if not 1 <= target_power <= ceiling:
+            raise Rejected("requested transmit power exceeds the verified channel block limit")
+        original = int(saved_power[0]) if saved_power else None
+        power = {"saved_dbm": original, "requested_dbm": target_power,
+                 "channel_block_limit_dbm": ceiling}
+        if original != target_power:
+            stage.append(f"set wireless.{radio}.txpower={target_power}")
+            rollback.append(f"set wireless.{radio}.txpower={original}" if original is not None
+                            else f"delete wireless.{radio}.txpower")
+
     center = sum(frequency(band, ch) for ch in requested) // len(requested)
     return {
         "preview_only": True,
@@ -125,15 +150,14 @@ def preview(inventory, band, target, target_width=None):
         "width_mhz": target_width,
         "htmode": target_mode,
         "rollback_htmode": mode,
-        "affected_interfaces": [row[0] for row in aps] if changed else [],
+        "affected_interfaces": [row[0] for row in aps] if stage else [],
         "channel": {"current": current, "proposed": target,
                     "proposed_center_mhz": center},
         "allowed_channels": [channel for block in allowed for channel in block],
         "rollback_channel": current,
-        "stage_uci": [f"set wireless.{radio}.channel={target}",
-                      f"set wireless.{radio}.htmode={target_mode}"] if changed else [],
-        "rollback_uci": [f"set wireless.{radio}.channel={current}",
-                         f"set wireless.{radio}.htmode={mode}"] if changed else [],
+        "power": power,
+        "stage_uci": stage,
+        "rollback_uci": rollback,
     }
 
 
@@ -143,9 +167,10 @@ def main():
     parser.add_argument("--band", choices=RADIOS, required=True)
     parser.add_argument("--channel", type=int, required=True)
     parser.add_argument("--width", type=int, choices=(20, 40, 80))
+    parser.add_argument("--txpower", type=int, help="preview fixed transmit power in dBm")
     args = parser.parse_args()
     try:
-        result = preview(args.inventory.read_text(), args.band, args.channel, args.width)
+        result = preview(args.inventory.read_text(), args.band, args.channel, args.width, args.txpower)
     except (ValueError, OSError) as error:
         parser.exit(1, f"Rejected: {error}\n")
     print(json.dumps(result, indent=2))

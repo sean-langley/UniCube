@@ -1,0 +1,12 @@
+--- a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
++++ b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
+@@ -297,7 +297,9 @@
+ 	let macfile = fs.readfile(config.macfile);
+ 	if (macfile)
+ 		file.write(macfile);
+ 	file.close();
++	fs.chown(path, 0, 101);
++	fs.chmod(path, 0640);
+ }
+ 
+ function iface_vlan(interface, config, vlans) {

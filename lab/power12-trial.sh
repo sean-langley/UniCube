@@ -1,0 +1,39 @@
+#!/bin/sh
+# AirCube 5 GHz 12 dBm trial. The watchdog restores automatic power.
+set -eu
+state=/tmp/unicube-power12
+attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
+power() {
+    iw dev | awk -v wanted="$1" '
+        /Interface / {ap=($2 ~ /^phy0-ap[01]$/)}
+        ap && /txpower/ {count++; if ($2 == wanted) good++}
+        END {exit !(count==2 && good==2)}'
+}
+case "${1:-}" in
+health) [ -f "$state/active" ] && power 12 && "$attest" --attest-five; exit ;;
+trial) ;;
+*) exit 2 ;;
+esac
+exec 9>>/tmp/unicube-management.lock
+flock -x 9
+if [ -d "$state" ]; then exec "$0" health; fi
+[ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ]
+[ "$(uci -q get wireless.radio0.band)" = 5g ]
+[ "$(uci -q get wireless.radio0.channel)" = 36 ]
+[ "$(uci -q get wireless.radio0.htmode)" = VHT80 ]
+[ -z "$(uci -q get wireless.radio0.txpower)" ]
+[ -z "$(uci changes wireless)" ]
+"$attest" --attest-five
+power 23
+mkdir -m 700 "$state"
+(
+    trap '' HUP
+    sleep 75
+    flock -x 9
+    rm -f "$state/active"
+    iw phy phy0 set txpower auto
+    power 23 && "$attest" --attest-five && touch "$state/restored"
+) </dev/null >"$state/watchdog.log" 2>&1 9>>/tmp/unicube-management.lock &
+iw phy phy0 set txpower fixed 1200
+power 12
+touch "$state/active"

@@ -4,6 +4,10 @@ base=/etc/unicube/management
 guard=/usr/libexec/unicube-lab/management-rollback.sh
 attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
 case "${1:-}" in
+    --management-channel44) exec /usr/libexec/unicube-lab/channel44-trial.sh trial ;;
+    --health-channel44) /usr/libexec/unicube-lab/channel44-trial.sh health; exec "$attest" --attest-five ;;
+    --management-power12) exec /usr/libexec/unicube-lab/power12-trial.sh trial ;;
+    --health-power12) exec /usr/libexec/unicube-lab/power12-trial.sh health ;;
     --management-radio40) exec /usr/libexec/unicube-lab/radio40-trial.sh trial ;;
     --health-radio40) exec /usr/libexec/unicube-lab/radio40-trial.sh health ;;
     --attest-five) exec "$attest" "$1" ;;

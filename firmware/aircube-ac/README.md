@@ -30,3 +30,8 @@ pinned OpenWrt tree and feeds. See `docs/upstream.md` for provenance.
 Use `r17.config` as the seed configuration for this release. The r17
 package depends on `hostapd-utils` for the Lock to AP feature. See the
 release notes for the local opt-in and the validated WLAN layout.
+
+## r20 build
+
+Use `r20.config` and apply `hostapd-maclist-permissions.patch` at the
+root of the OpenWrt source tree before building the firmware.
