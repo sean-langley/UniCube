@@ -11,5 +11,4 @@
 /etc/unicube/management/mgmt-dhcp.batch
 /etc/unicube/client-locks
 /etc/unicube/client-lock-config
-/etc/unicube/client-locks-enabled
 /etc/unicube/client-lock-pending

@@ -515,8 +515,7 @@ static bool save_lock_snapshot(const char *config)
 
 static bool apply_client_lock(struct session *s, const char *baseline, char *incoming)
 {
-    if (access("/etc/unicube/client-locks-enabled", F_OK) ||
-        !access(LOCK_PENDING, F_OK))
+    if (!access(LOCK_PENDING, F_OK))
         return false;
     char path[1024];
     int size = snprintf(path, sizeof(path), "%s.five", baseline);
@@ -949,8 +948,7 @@ static struct json_object *payload(const struct session *s, const char *mac,
     json_object_object_add(root, "fw_caps", json_object_new_int(aircube && ethernet ? 3 | (1 << 4) : 3));
     if (aircube)
         json_object_object_add(root, "wifi_caps", json_object_new_int((1 << 17) |
-            (!access("/etc/unicube/client-locks-enabled", F_OK) &&
-             access(LOCK_PENDING, F_OK) ? (1 << 24) : 0)));
+            (access(LOCK_PENDING, F_OK) ? (1 << 24) : 0)));
     json_object_object_add(root, "x_aes_gcm", json_object_new_boolean(s->gcm));
     json_object_object_add(root, "locating",
                            json_object_new_boolean(s->locate_until > monotonic_seconds()));
@@ -1040,8 +1038,7 @@ int main(int argc, char **argv)
         fputs("UniCube could not read private adoption state\n", stderr);
         return 1;
     }
-    if (attest && baseline && !access("/etc/unicube/client-locks-enabled", F_OK) &&
-        access(LOCK_PENDING, F_OK)) {
+    if (attest && baseline && access(LOCK_PENDING, F_OK)) {
         if (!scoped_helper("/usr/libexec/unicube-lab/lock-ap-state.sh", "replay", NULL))
             return 1;
         s.lock_applied = read_baseline(LOCK_SNAPSHOT);

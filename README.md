@@ -10,7 +10,7 @@ I used that project as a protocol reference and worked with Codex on a lightweig
 - SSID provisioning for validated configurations, with WPA2, WPA3 SAE, and mixed WPA2/WPA3 modes.
 - Firmware starts out as DHCP addressing just like a real In-Wall AC, but allows setting to a static IP within the UniFi UI.
 - Renaming the device within the UniFi UI.
-- Opt-in Lock to AP support for the validated five-interface layout. The AirCube applies deny entries when a client is locked to another AP, restores them after reboot, and clears them when unlocked. This requires an approved controller configuration and the local opt-in file `/etc/unicube/client-locks-enabled`.
+- Lock to AP is enabled by default on the airCube AC starting with r21. Applying controller locks requires the validated five-interface layout and approved controller configuration. UniCube restores saved locks after reboot and clears them when unlocked.
 - UniFi LED control. On, Off, and Locate all function as intended from the UniFi UI.
 - Tagged VLAN provisioning has been tested in that it applies, but functionality has not been fully verified.
 
