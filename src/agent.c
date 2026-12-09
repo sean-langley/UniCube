@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "http.h"
+#include "lock.h"
 #include "wlan.h"
 #include "switch.h"
 #include "radio.h"
@@ -31,6 +32,7 @@ struct session {
     struct uc_wlan_binding bindings[UC_MAX_WLANS];
     char managed_name[33], managed_key[65], managed_devname[24], managed_id[25];
     const char *managed_second;
+    char *lock_applied;
 };
 
 static struct uc_wire wire;
@@ -417,6 +419,121 @@ static bool managed_version(struct json_object *root, const char *mgmt,
     return true;
 }
 
+/* Resolve ACL targets by band and SSID using the attested interface inventory. */
+static bool lock_interface(const struct uc_wlan_binding *binding, char iface[16])
+{
+    FILE *file = fopen("/etc/unicube/wireless-cutover/interfaces", "r");
+    if (!file)
+        return false;
+    char line[128];
+    unsigned matches = 0;
+    while (fgets(line, sizeof(line), file)) {
+        char *space = strchr(line, ' ');
+        if (!space)
+            continue;
+        *space++ = 0;
+        space[strcspn(space, "\n")] = 0;
+        const char *phy = binding->five_ghz ? "phy0-ap" : "phy1-ap";
+        if (strlen(line) == 8 && !strncmp(line, phy, 7) &&
+            line[7] >= '0' && line[7] <= (binding->five_ghz ? '1' : '2') &&
+            !strcmp(space, binding->ssid)) {
+            memcpy(iface, line, 9);
+            matches++;
+        }
+    }
+    fclose(file);
+    return matches == 1;
+}
+
+#define LOCK_SNAPSHOT "/etc/unicube/client-lock-config"
+#define LOCK_PENDING "/etc/unicube/client-lock-pending"
+
+static bool save_lock_snapshot(const char *config)
+{
+    char temp[] = LOCK_SNAPSHOT ".XXXXXX";
+    int fd = mkstemp(temp);
+    if (fd < 0)
+        return false;
+    FILE *file = fdopen(fd, "w");
+    bool ok = file && fputs(config, file) >= 0 && !fflush(file) && !fsync(fd);
+    if (file ? fclose(file) : close(fd))
+        ok = false;
+    if (ok && !rename(temp, LOCK_SNAPSHOT))
+        return true;
+    unlink(temp);
+    return false;
+}
+
+static bool apply_client_lock(struct session *s, const char *baseline, char *incoming)
+{
+    if (access("/etc/unicube/client-locks-enabled", F_OK) ||
+        !access(LOCK_PENDING, F_OK))
+        return false;
+    char path[1024];
+    int size = snprintf(path, sizeof(path), "%s.five", baseline);
+    if (size < 0 || (size_t)size >= sizeof(path))
+        return false;
+    char *base = read_baseline(path);
+    if (!base)
+        return false;
+    ignore_display_name(base);
+    struct uc_lock_delta delta;
+    bool valid = uc_lock_same_scope(base, incoming) &&
+                 uc_lock_delta(s->lock_applied ? s->lock_applied : base, incoming, &delta);
+    free(base);
+    if (!valid || !scoped_helper("/usr/libexec/unicube-lab/attest-five-wlans.sh",
+                                 "--attest-five", NULL))
+        return false;
+    if (!(delta.added | delta.removed))
+        return !s->lock_applied || save_lock_snapshot(s->lock_applied);
+    char interfaces[8][16];
+    char *args[27] = {"/usr/libexec/unicube-lab/lock-ap-state.sh", "batch"};
+    size_t count = 2;
+    for (unsigned i = 0; i < 8; i++) {
+        unsigned bit = 1u << i;
+        if (!((delta.added | delta.removed) & bit))
+            continue;
+        const struct uc_wlan_binding *binding = NULL;
+        for (size_t j = 0; j < s->binding_count; j++)
+            if (!strcmp(s->bindings[j].name, delta.devices[i]))
+                binding = &s->bindings[j];
+        if (!binding || !lock_interface(binding, interfaces[i]))
+            return false;
+        args[count++] = interfaces[i];
+        args[count++] = delta.added & bit ? "add" : "remove";
+        args[count++] = delta.mac;
+    }
+    char *saved = strdup(incoming);
+    if (!saved)
+        return false;
+    int pending = open(LOCK_PENDING, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (pending < 0) {
+        free(saved);
+        return false;
+    }
+    close(pending);
+    sync();
+    pid_t child = fork();
+    if (!child) {
+        execv(args[0], args);
+        _exit(127);
+    }
+    int status;
+    pid_t result = child;
+    if (child > 0)
+        do { result = waitpid(child, &status, 0); } while (result < 0 && errno == EINTR);
+    if (child < 0 || result != child || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        free(saved);
+        return false;
+    }
+    free(s->lock_applied);
+    s->lock_applied = saved;
+    if (!save_lock_snapshot(saved))
+        return false;
+    sync();
+    return !unlink(LOCK_PENDING);
+}
+
 static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             const char *preview, const char *rename_to, const char *helper,
                             const char *baseline, bool attest, bool five_ghz,
@@ -477,6 +594,7 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                         ignore_display_name(comparison);
                     char static_address[5][16];
                     bool dynamic_static = false;
+                    bool lock_restore = false;
                     *pilot_passed = before && managed_version(root, mgmt, baseline, version);
                     if (*pilot_passed && !five_ghz) {
                         static const struct { const char *suffix, *method; } profiles[] = {
@@ -500,6 +618,13 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                                 ignore_display_name(approved);
                                 match = !strcmp(approved, comparison);
                             }
+                            /* During the opt-in test, handle an exact static
+                             * baseline as an unlock only with tracked ACLs. */
+                            if (match && s->lock_applied && !strcmp(profiles[i].suffix, ".management-static")) {
+                                lock_restore = true;
+                                free(approved);
+                                break;
+                            }
                             if (approved && !match && !strcmp(profiles[i].suffix, ".management-static")) {
                                 dynamic_static = comparison && static_values(approved, comparison, static_address);
                                 match = dynamic_static;
@@ -511,6 +636,12 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             }
                         }
                     }
+                    if (*pilot_passed && !five_ghz && comparison &&
+                        !second &&
+                        apply_client_lock(s, baseline, comparison))
+                        second = "--attest-five";
+                    if (lock_restore && !second)
+                        *pilot_passed = false;
                     free(comparison);
                     bool five = second && (!strcmp(second, "--attest-five") ||
                                            !strncmp(second, "--management-", 13));
@@ -714,7 +845,9 @@ static struct json_object *payload(const struct session *s, const char *mac,
      * to include operational link data in the Port Manager port table. */
     json_object_object_add(root, "fw_caps", json_object_new_int(aircube && ethernet ? 3 | (1 << 4) : 3));
     if (aircube)
-        json_object_object_add(root, "wifi_caps", json_object_new_int(1 << 17));
+        json_object_object_add(root, "wifi_caps", json_object_new_int((1 << 17) |
+            (!access("/etc/unicube/client-locks-enabled", F_OK) &&
+             access(LOCK_PENDING, F_OK) ? (1 << 24) : 0)));
     json_object_object_add(root, "x_aes_gcm", json_object_new_boolean(s->gcm));
     json_object_object_add(root, "locating",
                            json_object_new_boolean(s->locate_until > monotonic_seconds()));
@@ -803,6 +936,12 @@ int main(int argc, char **argv)
     if (load_state(arg[4], &s)) {
         fputs("UniCube could not read private adoption state\n", stderr);
         return 1;
+    }
+    if (attest && baseline && !access("/etc/unicube/client-locks-enabled", F_OK) &&
+        access(LOCK_PENDING, F_OK)) {
+        if (!scoped_helper("/usr/libexec/unicube-lab/lock-ap-state.sh", "replay", NULL))
+            return 1;
+        s.lock_applied = read_baseline(LOCK_SNAPSHOT);
     }
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
@@ -914,5 +1053,6 @@ int main(int argc, char **argv)
         s.locate_until = 0;
         update_led(&s, led_mode);
     }
+    free(s.lock_applied);
     return result;
 }

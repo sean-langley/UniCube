@@ -24,3 +24,9 @@ The image is under `bin/targets/ath79/generic/`. Local build keys and
 timestamps can affect the bytes produced. The source archive contains
 UniCube and its OpenWrt build inputs. Obtain upstream source from the
 pinned OpenWrt tree and feeds. See `docs/upstream.md` for provenance.
+
+## r17 build
+
+Use `r17.config` as the seed configuration for this release. The r17
+package depends on `hostapd-utils` for the Lock to AP feature. See the
+release notes for the local opt-in and the validated WLAN layout.
