@@ -1,13 +1,15 @@
-# UniCube v0.2.2-r18 beta
+# UniCube v0.2.2-r19 beta
 
-## New in r18
+## UniFi firmware offers
 
-- UniCube listens for LLDP and reports the upstream switch and port when the AirCube's forwarding table places the sender on the designated uplink. This adds no package dependencies or network configuration changes.
-- Verified after a settings-preserving wired upgrade on an enrolled airCube AC. UniFi Port Manager displayed the upstream switch and physical switch port in the Connection column for UniFi Port 3. The port showed GbE and remained read-only.
-- After reboot, wired SSH returned at the existing static address, the existing UniFi enrollment was retained, and all three production SSIDs were up across five interfaces. The network, Wi-Fi, SSH and enrollment files matched the pre-flash copies. This test checked the interfaces on the AP. It did not test a fresh client association or DHCP lease on each SSID.
+UniCube records the offered AC In-Wall version from an authenticated UniFi update or Revert request and reports it as the emulated device version. If UniFi sends `unknown`, UniCube reads the version from the AC In-Wall firmware filename. It does not download or install the offered firmware, and it resets only the uptime shown to UniFi. The installed OpenWrt and UniCube versions are independent of the version shown in UniFi. Use an airCube AC UniCube sysupgrade image for actual firmware updates.
+
+Verified with r19 running from RAM on an enrolled airCube AC. Revert changed the version shown in UniFi to 6.7.35. The subsequent update offer changed it to 6.8.2, cleared Update Available, and returned the AP to Online. No retry was observed during the test. Scheduled auto-update retries were outside the test.
+
+## Full image verification
+
+After a settings-preserving wired upgrade to r19, the airCube AC returned Online under its existing UniFi enrollment. Wired SSH returned at the same static address and all three production SSIDs were up across the expected five interfaces. Network, wireless, SSH, and enrollment files matched their pre-flash checksums.
 
 ## Upgrading
 
-This prerelease targets the airCube AC already running OpenWrt. Use the sysupgrade image over wired SSH with settings preserved. On a fresh setup, the agent starts disabled and requires controller setup. See the [project README](https://github.com/sean-langley/UniCube#installing-from-openwrt) for installation steps and feature limits.
-
-The APK is available separately for testing the agent on compatible OpenWrt firmware. Verify downloads using the attached `SHA256SUMS`.
+Use the sysupgrade image with settings preserved over wired SSH on an airCube AC already running OpenWrt. Verify the image against `SHA256SUMS` and back up the configuration before upgrading. See the [project README](https://github.com/sean-langley/UniCube#installing-from-openwrt) for installation details and feature limits.

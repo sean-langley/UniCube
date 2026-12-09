@@ -26,8 +26,9 @@
 struct session {
     unsigned char key[16];
     bool gcm, adopted, led_enabled;
-    time_t locate_until;
+    time_t locate_until, compatibility_restart;
     char cfgversion[64];
+    char compatibility_version[32];
     size_t binding_count;
     struct uc_wlan_binding bindings[UC_MAX_WLANS];
     char managed_name[33], managed_key[65], managed_devname[24], managed_id[25];
@@ -77,21 +78,44 @@ static void hex_encode(const unsigned char *bytes, size_t size, char *out)
     *out = 0;
 }
 
+static bool firmware_version(const char *version)
+{
+    for (unsigned component = 0; component < 4; component++) {
+        size_t digits = strspn(version, "0123456789");
+        if (!digits || digits > 7)
+            return false;
+        version += digits;
+        if (!*version)
+            return component >= 2;
+        if (*version != '.' || component == 3)
+            return false;
+        version++;
+    }
+    return false;
+}
+
 static int load_state(const char *path, struct session *s)
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0)
         return errno == ENOENT ? 0 : -1;
     struct stat st;
-    char data[35] = {0};
+    char data[66] = {0};
     ssize_t length = -1;
     if (!fstat(fd, &st) && S_ISREG(st.st_mode) && !(st.st_mode & 077) &&
         st.st_uid == geteuid())
         length = read(fd, data, sizeof(data) - 1);
     close(fd);
-    if (length != 33 || st.st_size != length || (data[0] != 'g' && data[0] != 'c') ||
-        !hex_decode(data + 1, s->key, sizeof(s->key), false))
+    if (length < 33 || st.st_size != length || (data[0] != 'g' && data[0] != 'c'))
         return -1;
+    if (length > 33 && (data[33] != '\n' || !firmware_version(data + 34) ||
+                        strlen(data + 34) != (size_t)length - 34))
+        return -1;
+    data[33] = 0;
+    if (!hex_decode(data + 1, s->key, sizeof(s->key), false))
+        return -1;
+    if (length > 33)
+        strcpy(s->compatibility_version, data + 34);
     s->gcm = data[0] == 'g';
     s->adopted = true;
     return 0;
@@ -99,7 +123,7 @@ static int load_state(const char *path, struct session *s)
 
 static int save_state(const char *path, const struct session *s)
 {
-    char temp[1024], data[34];
+    char temp[1024], data[66];
     int length = snprintf(temp, sizeof(temp), "%s.XXXXXX", path);
     if (length < 0 || (size_t)length >= sizeof(temp))
         return -1;
@@ -108,7 +132,10 @@ static int save_state(const char *path, const struct session *s)
         return -1;
     data[0] = s->gcm ? 'g' : 'c';
     hex_encode(s->key, sizeof(s->key), data + 1);
-    int rc = write(fd, data, 33) == 33 && !fsync(fd) ? 0 : -1;
+    ssize_t size = 33;
+    if (s->compatibility_version[0])
+        size += snprintf(data + 33, sizeof(data) - 33, "\n%s", s->compatibility_version);
+    int rc = write(fd, data, (size_t)size) == size && !fsync(fd) ? 0 : -1;
     if (close(fd))
         rc = -1;
     if (!rc && rename(temp, path))
@@ -558,6 +585,43 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
         *reboot_requested = s->adopted && s->gcm;
         goto done;
     }
+    const char *command = !strcmp(type, "cmd") ? field(root, "cmd") : type;
+    if (!strcmp(command, "upgrade") || !strcmp(command, "upgrade2")) {
+        const char *version = field(root, "version");
+        char inferred[32];
+        if (!strcmp(version, "unknown")) {
+            const char *filename = strrchr(field(root, "url"), '/');
+            const char *model = filename ? strstr(filename + 1, "-U7IW-") : NULL;
+            if (model) {
+                const char *start = model + sizeof("-U7IW-") - 1;
+                size_t length = strspn(start, "0123456789.");
+                const char *suffix = start + length;
+                size_t end = strcspn(suffix, "?#");
+                if (length < sizeof(inferred) && end > 5 && *suffix == '-' &&
+                    !memcmp(suffix + end - 4, ".bin", 4)) {
+                    memcpy(inferred, start, length);
+                    inferred[length] = 0;
+                    version = inferred;
+                }
+            }
+        }
+        if (*version == 'v')
+            version++;
+        if (s->adopted && s->gcm && firmware_version(version) &&
+            strcmp(version, s->compatibility_version)) {
+            struct session next = *s;
+            strcpy(next.compatibility_version, version);
+            if (!save_state(path, &next)) {
+                next.compatibility_restart = monotonic_seconds();
+                *s = next;
+                fprintf(stderr, "UniCube recorded controller compatibility version %s; firmware unchanged\n",
+                        version);
+            } else {
+                fputs("UniCube could not save controller compatibility version\n", stderr);
+            }
+        }
+        goto done;
+    }
     const char *mgmt = field(root, "mgmt_cfg");
     char value[64];
     if (!s->adopted && enroll && !strcmp(type, "setparam") &&
@@ -830,14 +894,15 @@ static struct json_object *payload(const struct session *s, const char *mac,
     json_object_object_add(root, "serial", json_object_new_string(serial));
     json_object_object_add(root, "type", json_object_new_string("uap"));
     json_object_object_add(root, "model", json_object_new_string(aircube ? "U7IW" : "U7PG2"));
-    json_object_object_add(root, "version", json_object_new_string("6.8.2.15592"));
+    json_object_object_add(root, "version", json_object_new_string(s->compatibility_version[0] ?
+                                              s->compatibility_version : "6.8.2.15592"));
     json_object_object_add(root, "hostname", json_object_new_string(host));
     json_object_object_add(root, "ip", json_object_new_string(ip));
     json_object_object_add(root, "inform_ip", json_object_new_string(controller));
     json_object_object_add(root, "inform_url", json_object_new_string(url));
     json_object_object_add(root, "cfgversion", json_object_new_string(s->cfgversion));
     json_object_object_add(root, "time", json_object_new_int64(time(NULL)));
-    json_object_object_add(root, "uptime", json_object_new_int64(monotonic_seconds()));
+    json_object_object_add(root, "uptime", json_object_new_int64(monotonic_seconds() - s->compatibility_restart));
     json_object_object_add(root, "default", json_object_new_boolean(!s->adopted));
     json_object_object_add(root, "_default_key", json_object_new_boolean(!s->adopted));
     json_object_object_add(root, "state", json_object_new_int(s->adopted ? 4 : 1));
