@@ -1,11 +1,7 @@
-# UniCube v0.3.0
+# UniCube v0.3.1
 
-The first stable UniCube release for the airCube AC combines the tested Wi-Fi, wired management, LED, client reporting, and provisioning work from the prerelease series.
+UniFi SSH public-key provisioning is now enabled by default on managed airCube AC devices. Locally installed keys take precedence over duplicates in the UniFi key list, preserving local restrictions. To opt out, create `/etc/unicube/disable-controller-ssh-keys`. The opt-out stops future updates to UniCube-managed keys.
 
-- Two downstream LAN ports can be provisioned together with explicit tagged VLAN lists while preserving native VLAN 1 and the read-only uplink. LAN 2 passed tagged traffic on VLANs 2 and 5 in the r71 trial. LAN 1 passed controller provisioning and switch readback, with tagged endpoint traffic still unverified.
-- The port VLAN handoff includes the enabled state before the first tagged profile is assigned.
-- Opt-in SSH public-key provisioning preserves locally installed keys. Add, login, remove, and denial after removal passed using authenticated replay on installed r70. Live controller delivery remains unverified.
+After a settings-preserving wired upgrade, Bedroom AP retained its existing SSH key, UniFi enrollment, full-duplex GbE uplink, and all three production SSIDs. Authenticated replay on the AP verified adding and removing a disposable key, blocking provisioning with the opt-out marker, and resuming provisioning when the marker was removed. The replay used an isolated key file, and live controller delivery remains unverified.
 
-**Hardware verified before release.** Bedroom AP booted the full v0.3.0 image after a wired, settings-preserving upgrade. Its existing SSH key, enrollment, network and wireless configuration matched the pre-flash checksums. UniFi accepted the inform, VLAN 1 management and the full-duplex GbE uplink passed, and all three production SSIDs passed live checks. The tagged traffic evidence comes from the earlier r71 trial.
-
-Use the airCube AC sysupgrade image on a device already running OpenWrt. See the [README and full compatibility matrix](https://github.com/sean-langley/UniCube/blob/v0.3.0/README.md) before upgrading.
+Use the airCube AC sysupgrade image on a device already running OpenWrt. See the [compatibility matrix](https://github.com/sean-langley/UniCube/blob/v0.3.1/README.md#compatibility-matrix).

@@ -377,16 +377,17 @@ authentication checks before their profile gates can be retired.
 
 ## Controller SSH public keys
 
-On AirCube AC, `/etc/unicube/controller-ssh-keys` opts the device into
-SSH public-key provisioning. The UniFi Device SSH Settings key list is
-site-wide. Enabling the local option accepts that list on this device.
+On managed airCube AC devices, UniFi SSH public-key provisioning is
+enabled by default. The UniFi Device SSH Settings key list is site-wide.
+Create `/etc/unicube/disable-controller-ssh-keys` on a device to opt out.
+The older opt-in marker is no longer needed.
 
 UniCube consumes indexed `sshd.auth.key.N` records in authenticated
 configuration pushes. It checks the management settings and requires the
 rest of the configuration to match the approved inventory for a key-only
 push. It then updates its marked block in Dropbear's authorized keys file
-before acknowledging the push. Local keys outside that block are preserved.
+before acknowledging the push. Local keys outside that block are preserved. If a controller key is
+already installed locally, the local entry and its restrictions take precedence.
 Removing keys from the controller removes them from the managed block on a
-subsequent accepted push. Removing the local opt-in stops future
-reconciliation. Clear the managed block first if previously provisioned
-keys should also be revoked.
+subsequent accepted push. The local opt-out stops future reconciliation. Clear the managed block
+first if previously provisioned keys should also be revoked.

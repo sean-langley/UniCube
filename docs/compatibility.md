@@ -5,8 +5,8 @@ Target: Bedroom AP, airCube AC, OpenWrt 25.12.6, ath79/generic. Each row identif
 | Setting or feature | Status | Evidence or remaining work |
 | --- | --- | --- |
 | Adoption, enrollment and wired SSH | Verified on installed r70 | Bedroom AP returned Online at the original management IP after the wired upgrade. The existing key and enrollment files matched the pre-flash hashes, and a fresh SSH connection succeeded. |
-| UniFi SSH public-key provisioning | Verified with authenticated replay on installed r70 | Opt-in. On Bedroom AP only, replayed UniFi setparam pushes added and removed a disposable Ed25519 key. Dropbear accepted it after add and denied it after remove. The original key file matched byte-for-byte after the test. All three production SSIDs and the full-duplex GbE uplink passed post-reboot checks. |
-| Live controller SSH key updates | Implemented, unverified on r70 | The controller's Device SSH Settings key list is site-wide. The replay kept that list unchanged. Controller delivery and combined key plus other configuration changes were outside this test. |
+| UniFi SSH public-key provisioning | Verified with authenticated replay on installed v0.3.1 | An on-device harness using isolated key files verified default add and removal, opt-out, and re-enable. A local regression verified that restricted local keys take precedence over duplicates sent by UniFi. The live SSH key and enrollment checksums matched the pre-flash values. |
+| Live controller SSH key updates | Implemented, unverified | The controller key list is site-wide. Replay left that list unchanged. Live delivery and combined key and WLAN edits remain unverified. |
 | UniFi firmware installation | Unsupported | The advertised firmware version is handled for controller compatibility. Install UniCube firmware through OpenWrt sysupgrade. |
 | airCube ISP | Unverified | The r70 firmware image targets airCube AC. |
 | LED and Locate | Fully supported | Previously verified on hardware, including the controller off switch. |
@@ -104,3 +104,47 @@ WPA2-PSK and COMPLETED at 5180 MHz on the expected BSSID, with no PMF
 flag. Its management route remained on eth0. The local test helper
 removed the BSS, restored the initial configuration checksums, and
 passed production WLAN and GbE verification.
+
+### Installed v0.3.0 radio and runtime audit
+
+Bedroom AP was queried over wired SSH on December 11, 2026. This audit
+checked live hostapd advertisements on seven active BSSes, independent
+of the older association trials.
+
+| Live security configuration | 2.4 GHz | 5 GHz |
+| --- | --- | --- |
+| WPA2 Personal | One BSS advertised WPA-PSK and CCMP. | One BSS advertised WPA-PSK and CCMP. |
+| Mixed WPA2/WPA3 Personal | Two BSSes advertised WPA-PSK, WPA-PSK-SHA256, SAE and CCMP. | Two BSSes advertised the same authentication suites and CCMP. |
+| WPA3 Personal only | Options Pilot advertised SAE and CCMP. | No SAE-only BSS was active in this sample. |
+| Enterprise | No active Enterprise BSS sampled. | No active Enterprise BSS sampled. |
+
+At about two hours of system uptime, seven samples taken ten seconds
+apart showed the same agent PID, 1,608–1,612 KiB RSS, 1,876 KiB peak
+RSS, and 10,860–14,920 KiB system MemAvailable. This measures resident
+memory under the running configuration. A separate reading immediately
+before the sample series showed 10,440 KiB MemAvailable. The kernel log
+contained no OOM entries at inspection. The production WLAN
+attestation and 1 Gbps full-duplex uplink checks passed after sampling.
+Fresh association and a longer provisioning-load soak remain separate
+tests.
+
+Fresh client tests on installed v0.3.0 used temporary local WLANs and a
+wired Pi with the Wi-Fi client pinned to the test BSSID.
+
+| Authentication tested | 2.4 GHz, 2412 MHz | 5 GHz, 5180 MHz |
+| --- | --- | --- |
+| WPA2-only, WPA2-PSK | Completed | Completed |
+| WPA3-only, SAE with required PMF | Completed | Completed |
+| Mixed WPA2/WPA3, forced WPA2-PSK with optional PMF | Completed | Completed |
+| Mixed WPA2/WPA3, SAE with optional PMF | Completed | Completed |
+
+
+The temporary WLANs were removed. The network, wireless and enrollment
+checksums matched after cleanup. Production WLAN attestation, wired
+SSH, and the GbE uplink passed.
+
+A later v0.3.0 check at 2 hours 34 minutes of uptime found the same
+agent PID, 1,316 KiB RSS, 1,944 KiB peak RSS, and 14,260 KiB system
+MemAvailable. The retained log had no OOM entries. Wired SSH,
+production WLAN attestation, and the full-duplex GbE uplink still
+passed. These observations cover the deployed v0.3.0 image only.

@@ -49,12 +49,12 @@ if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
     find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 fi
 fakeroot -- sh -c 'chown -Rh 0:0 "$1"; shift; exec "$@"' sh "$root" \
-    "$apk" mkpkg --info name:unicube --info version:0.3.0-r1 \
+    "$apk" mkpkg --info name:unicube --info version:0.3.1-r1 \
     --info arch:mips_24kc --info license:GPL-2.0-or-later \
     --info 'description:UniCube native AirCube inform agent' \
     --info 'depends:hostapd-utils libc libgcc1 libmbedtls21 libjson-c5 zlib' \
-    --files "$root" --output "$out/unicube-0.3.0-r1-mips_24kc.apk"
+    --files "$root" --output "$out/unicube-0.3.1-r1-mips_24kc.apk"
 install -m 755 unicube "$out/unicube-mips_24kc"
 "$tools-readelf" -h -A -d -l unicube |
     awk '/Class:|Data:|Machine:|Flags:|interpreter:|NEEDED|ISA:|FP ABI:/'
-wc -c "$out/unicube-mips_24kc" "$out/unicube-0.3.0-r1-mips_24kc.apk"
+wc -c "$out/unicube-mips_24kc" "$out/unicube-0.3.1-r1-mips_24kc.apk"

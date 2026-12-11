@@ -102,9 +102,49 @@ static bool parse_rows(const char *line, struct key_row rows[MAX_KEYS])
     return true;
 }
 
+/* SSH options form one field, even when quoted values contain spaces. */
+static const char *field_end(const char *field, const char *end)
+{
+    bool quoted = false;
+    while (field < end) {
+        if (*field == '\\' && quoted && end - field > 1)
+            ++field;
+        else if (*field == '"')
+            quoted = !quoted;
+        else if ((*field == ' ' || *field == '\t') && !quoted)
+            break;
+        ++field;
+    }
+    return field;
+}
+
+static bool local_key_matches(const char *line, const char *end,
+                              const struct key_row *row)
+{
+    while (line < end && (*line == ' ' || *line == '\t'))
+        ++line;
+    if (line == end || *line == '#')
+        return false;
+    for (unsigned field = 0; field < 2; ++field) {
+        const char *next = field_end(line, end);
+        bool type_matches = (size_t)(next - line) == row->type_len &&
+                            !memcmp(line, row->type, row->type_len);
+        while (next < end && (*next == ' ' || *next == '\t'))
+            ++next;
+        if (type_matches) {
+            const char *blob_end = field_end(next, end);
+            return (size_t)(blob_end - next) == row->value_len &&
+                   !memcmp(next, row->value, row->value_len);
+        }
+        line = next;
+    }
+    return false;
+}
+
 static bool render(FILE *out, const char *old, const struct key_row rows[MAX_KEYS])
 {
     bool inside = false, seen = false, newline = true;
+    bool locally_owned[MAX_KEYS] = {0};
     for (; *old; ) {
         size_t len = strcspn(old, "\n");
         if (old[len] == '\n')
@@ -121,6 +161,12 @@ static bool render(FILE *out, const char *old, const struct key_row rows[MAX_KEY
             if (fwrite(old, 1, len, out) != len)
                 return false;
             newline = old[len - 1] == '\n';
+            const char *end = old + len - newline;
+            if (end > old && end[-1] == '\r')
+                --end;
+            for (size_t i = 0; i < MAX_KEYS; ++i)
+                if (rows[i].status_len == 7 && !locally_owned[i])
+                    locally_owned[i] = local_key_matches(old, end, &rows[i]);
         }
         old += len;
     }
@@ -130,7 +176,7 @@ static bool render(FILE *out, const char *old, const struct key_row rows[MAX_KEY
     bool started = false;
     for (size_t i = 0; i < MAX_KEYS; ++i) {
         const struct key_row *row = &rows[i];
-        if (row->status_len != 7)
+        if (row->status_len != 7 || locally_owned[i])
             continue;
         if (!started && (!newline || fputs(BEGIN, out) == EOF))
             return false;

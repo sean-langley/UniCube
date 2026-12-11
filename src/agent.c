@@ -1227,6 +1227,13 @@ static void remove_ssh_key_rows(char *config)
     *out = '\0';
 }
 
+static bool controller_ssh_keys_enabled(void)
+{
+    struct stat marker;
+    return lstat("/etc/unicube/disable-controller-ssh-keys", &marker) < 0 &&
+           errno == ENOENT;
+}
+
 static bool ssh_key_only_scope(const char *baseline, const char *config)
 {
     char *previous = read_baseline(WLAN_SNAPSHOT);
@@ -1338,7 +1345,7 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                 char *before = read_baseline(baseline);
                 char old[33], key[65], version[64];
                 if (attest && before && *config && uc_aircube_ac() &&
-                    !access("/etc/unicube/controller-ssh-keys", F_OK) &&
+                    controller_ssh_keys_enabled() &&
                     managed_version(root, mgmt, baseline, version) &&
                     ssh_key_only_scope(before, config)) {
                     *pilot_passed = scoped_helper(helper, "--attest-lock-wlans", NULL) &&
