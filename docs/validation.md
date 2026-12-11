@@ -143,8 +143,13 @@ counters and radio channel as well as system CPU, memory and uptime
 while Connected. The physical production agent remained running on r2.
 
 On r12, VLAN 99 switch membership on Port 2 survived the full firmware
-flash and reboot. A connected laptop negotiated 1 GbE, but the capture did
-not observe a VLAN 99 frame from it. Tagged client traffic remains untested.
+flash and reboot. On r48, a Raspberry Pi at 192.168.1.124 exchanged traffic
+with Bedroom AP over tagged VLAN 99 on Port 2 (three ICMP round trips, zero
+loss). The temporary switch membership and VLAN interfaces were removed
+afterward. Untagged VLAN 1 remained available for SSH, the GbE uplink stayed
+up, and the production WLAN check passed after restoration. This test
+configured the local switch directly. UniFi port-profile apply and rollback
+still require an end-to-end traffic test.
 
 The r15 management confirmation path requires a subsequent authenticated
 UniFi push matching the pending candidate. The source address of the actual

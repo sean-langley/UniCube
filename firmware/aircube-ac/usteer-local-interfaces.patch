@@ -1,0 +1,51 @@
+--- a/local_node.c
++++ b/local_node.c
+@@ -837,6 +837,26 @@
+ 	usteer_node_run_update_script(&ln->node);
+ }
+ 
++/* Match complete interface names before hostapd is touched. */
++static bool
++usteer_iface_allowed(const char *iface)
++{
++	const char *list = getenv("UNICUBE_STEER_INTERFACES");
++	size_t len = strlen(iface);
++
++	if (!list || !len)
++		return false;
++	while (*list) {
++		size_t token = strcspn(list, " ");
++		if (len == token && !memcmp(list, iface, len))
++			return true;
++		list += token;
++		if (*list)
++			list++;
++	}
++	return false;
++}
++
+ static void
+ usteer_register_node(struct ubus_context *ctx, const char *name, uint32_t id)
+ {
+@@ -849,6 +869,9 @@
+ 	if (strncmp(name, "hostapd.", iface - name) != 0)
+ 		return;
+ 
++	if (!usteer_iface_allowed(iface))
++		return;
++
+ 	MSG(INFO, "Creating local node %s\n", name);
+ 	ln = usteer_get_node(ctx, name);
+ 	ln->obj_id = id;
+--- a/main.c
++++ b/main.c
+@@ -187,6 +187,9 @@
+ 
+ 	usteer_init_defaults();
+ 
++	/* The UniCube instance only steers between radios on this AP. */
++	config.local_mode = true;
++
+ 	while ((ch = getopt(argc, argv, "D:i:sv")) != -1) {
+ 		switch(ch) {
+ 		case 'v':

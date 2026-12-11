@@ -1,0 +1,21 @@
+--- a/package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh
++++ b/package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh
+@@ -199,6 +199,18 @@
+ 	delete config.hwmode;
+ 
+ 	validate('device', config);
++	// The airCube AC radio bases overlap when OpenWrt allocates additional BSSes.
++	// Set the radio base before generating either netifd or hostapd configuration.
++	if (!config.macaddr_base && (data.phy == 'phy0' || data.phy == 'phy1') &&
++	    trim(fs.readfile('/tmp/sysinfo/board_name') ?? '') == 'ubnt,aircube-ac') {
++		let base = trim(fs.readfile('/sys/class/ieee80211/' + data.phy + '/macaddress') ?? '');
++		if (match(base, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) {
++			let octets = split(base, ':');
++			octets[0] = sprintf('%02x', (int(octets[0], 16) & 254) | 2);
++			octets[1] = sprintf('%02x', int(octets[1], 16) ^ (data.phy == 'phy0' ? 1 : 2));
++			config.macaddr_base = join(':', octets);
++		}
++	}
+ 	setup_phy(data.phy, data.config, data.data);
+ 
+ 	let supplicant_mesh;

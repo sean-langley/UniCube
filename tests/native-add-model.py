@@ -18,7 +18,14 @@ with tempfile.TemporaryDirectory() as tmp:
     for command, script in {
         "chgrp": "exit 0",
         "sleep": "exit 0",
-        "jsonfilter": "cat",
+        "jsonfilter": """case "$*" in
+            *status*) cat ;;
+            *phy*) cat >/dev/null; echo phy1 ;;
+            *ssid*) cat >/dev/null; sed -n 's/^ssid=//p' "$LAB/pilot/second.conf" ;;
+            *) exit 2 ;;
+        esac""",
+        "hostapd_cli": """printf 'wpa=2\\nrsn_pairwise_cipher=CCMP\\n'
+            sed -n 's/^wpa_key_mgmt=/key_mgmt=/p' "$LAB/pilot/second.conf" """,
         "iw": """printf '\\tssid '; sed -n 's/^ssid=//p' "$LAB/pilot/second.conf" """,
         "ubus": """case "$*" in
             *config_add*) touch "$LAB/sys/uc-test1"
@@ -39,8 +46,8 @@ with tempfile.TemporaryDirectory() as tmp:
     helper.chmod(0o700)
     env = dict(os.environ, LAB=tmp)
 
-    def run(ssid):
-        return subprocess.run([str(helper), "--create"], input=f"{ssid}\nsynthetic-key\n",
+    def run(ssid, *options):
+        return subprocess.run([str(helper), "--create", *options], input=f"{ssid}\nsynthetic-key\n",
                               text=True, env=env, timeout=5).returncode
 
     assert run("Existing Pilot") != 0
@@ -53,6 +60,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run("Second Pilot") == 0
     assert run("Second Pilot") == 0
     assert pilot.read_text() == "ssid=Existing Pilot\n"
+    conf = root / "pilot/second.conf"
+    for mode, pmf, akm in (("sae", "2", "SAE"), ("mixed", "1", "WPA-PSK SAE")):
+        options = ("1", "2", "1", pmf, "0", mode)
+        assert run("Second Pilot", *options) == 0
+        generated = conf.read_text()
+        assert f"wpa_key_mgmt={akm}\n" in generated
+        assert f"ieee80211w={pmf}\n" in generated
+        assert "sae_pwe=2\n" in generated
+        conf.write_text(generated.replace("sae_pwe=2\n", ""))
+        assert run("Second Pilot", *options) == 0
+        assert conf.read_text() == generated
+    print("Passed SAE-only and mixed-mode password-element configuration and migration")
     print("Passed second WLAN activation, replay, and failed-activation rollback")
 
 from runpy import run_path

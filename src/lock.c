@@ -195,3 +195,44 @@ bool uc_lock_same_scope(const char *before, const char *after)
 {
     return compare_config(before, after, NULL);
 }
+
+bool uc_lock_creation_row(const char *config, const char *device, unsigned *row,
+                          char macs[UC_WLAN_LOCK_LIMIT][18], size_t *count)
+{
+    *row = 0;
+    *count = 0;
+    for (unsigned i = 1; i <= 8; i++) {
+        char name[24] = {0};
+        if (deny_row(config, i, name) && !strcmp(name, device)) {
+            if (*row)
+                return false;
+            *row = i;
+        }
+    }
+    if (!*row)
+        return true;
+
+    struct entry *entries = calloc(MAX_ENTRIES, sizeof(*entries));
+    if (!entries)
+        return false;
+    size_t total = 0;
+    const char *cursor = config, *line;
+    size_t length;
+    bool ok;
+    do {
+        ok = next_line(&cursor, entries, &total, &line, &length);
+    } while (ok && *line);
+    if (ok)
+        ok = canonicalize(entries, total);
+    for (size_t i = 0; ok && i < total; i++) {
+        if (entries[i].row != *row)
+            continue;
+        if (*count == UC_WLAN_LOCK_LIMIT) {
+            ok = false;
+            break;
+        }
+        memcpy(macs[(*count)++], entries[i].mac, sizeof(entries[i].mac));
+    }
+    free(entries);
+    return ok;
+}

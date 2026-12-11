@@ -29,7 +29,16 @@
  	char ft_iface[IFNAMSIZ + 1];
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5964,6 +5964,19 @@
+@@ -3467,8 +3467,6 @@
+ 	sta->last_seq_ctrl = seq_ctrl;
+ 	sta->last_subtype = WLAN_FC_STYPE_AUTH;
+-#ifdef CONFIG_MBO
+ 	sta->auth_rssi = rssi;
+-#endif /* CONFIG_MBO */
+ 
+ 	res = ieee802_11_set_radius_info(hapd, sta, res, &rad_info);
+ 	if (res) {
+@@ -5964,14 +5964,29 @@
  		goto fail;
  	}
  
@@ -45,7 +54,29 @@
 +		goto fail;
 +	}
 +
-+#ifdef CONFIG_MBO
  	if (hapd->iconf->rssi_reject_assoc_rssi && rssi &&
  	    rssi < hapd->iconf->rssi_reject_assoc_rssi &&
  	    (sta->auth_rssi == 0 ||
+ 	     sta->auth_rssi < hapd->iconf->rssi_reject_assoc_rssi)) {
++		hostapd_logger(hapd, mgmt->sa, HOSTAPD_MODULE_IEEE80211,
++			       HOSTAPD_LEVEL_INFO,
++			       "association rejected: RSSI %d below radio minimum %d",
++			       rssi, hapd->iconf->rssi_reject_assoc_rssi);
+ 		resp = WLAN_STATUS_DENIED_POOR_CHANNEL_CONDITIONS;
+ 		goto fail;
+ 	}
+-#endif /* CONFIG_MBO */
+ 
+ 	if (hapd->conf->wpa && check_sa_query(hapd, sta, reassoc, pos, left)) {
+ 		resp = WLAN_STATUS_ASSOC_REJECTED_TEMPORARILY;
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -245,7 +245,7 @@
+ 	u8 cell_capa; /* 0 = unknown (not an MBO STA); otherwise,
+ 		       * enum mbo_cellular_capa values */
+ 	struct mbo_non_pref_chan_info *non_pref_chan;
+-	int auth_rssi; /* Last Authentication frame RSSI */
+ #endif /* CONFIG_MBO */
++	int auth_rssi; /* Last Authentication frame RSSI */
+ 
+ 	u8 *supp_op_classes; /* Supported Operating Classes element, if

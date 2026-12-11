@@ -30,3 +30,25 @@ already associated clients.
 The runtime pilot helper accepts the threshold as its final optional
 argument and restores the previous test BSS configuration if replacement
 fails. Live acceptance and rejection against a real client are pending.
+
+### r39 external RADIUS build
+
+Use the airCube AC AP-only seed with `wpad-basic-mbedtls`. From the
+OpenWrt source root, apply `hostapd-maclist-permissions.patch`,
+`hostapd-bss-transition.patch`, and `hostapd-external-radius.patch`
+with `patch -p1`. Copy `hostapd-bss-min-rssi.patch` into
+`package/network/services/hostapd/patches/` as
+`9999-unicube-bss-min-rssi.patch`. Clean the hostapd package build
+before rebuilding to ensure the new configuration and source patches
+are used. The resulting package remains named `wpad-basic-mbedtls`
+and includes external RADIUS authentication and accounting.
+
+### r58 BSSID allocation
+
+Apply `wifi-bssid-pools.patch` from the OpenWrt source root with
+`patch -p1` before building. The airCube AC radio base addresses can
+produce overlapping BSSIDs when OpenWrt allocates additional WLANs.
+The patch uses separate, deterministic local address pools for the two
+radios. Explicit per-interface addresses and explicit radio base
+overrides retain their existing behavior. The first boot of this
+candidate changes automatically derived BSSIDs.

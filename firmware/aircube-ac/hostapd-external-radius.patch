@@ -1,0 +1,15 @@
+--- a/package/network/services/hostapd/files/hostapd-basic.config
++++ b/package/network/services/hostapd/files/hostapd-basic.config
+@@ -191,8 +191,8 @@
+-# Remove support for RADIUS accounting
+-CONFIG_NO_ACCOUNTING=y
++# Enable external RADIUS accounting on the basic AP build.
++#CONFIG_NO_ACCOUNTING=y
+ 
+-# Remove support for RADIUS
+-CONFIG_NO_RADIUS=y
++# Enable external RADIUS authentication without an embedded EAP server.
++#CONFIG_NO_RADIUS=y
+ 
+ # Remove support for VLANs
+ #CONFIG_NO_VLAN=y

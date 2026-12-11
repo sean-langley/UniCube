@@ -1,7 +1,11 @@
 #!/bin/sh
 set -eu
-[ "$#" = 5 ] || [ "$#" = 6 ]
-action=$1 channel=$2 channel24=${6:-}
+[ "$#" -ge 5 ] && [ "$#" -le 8 ]
+action=$1 channel=$2 channel24=${6:-} rssi=${7:-} rssi24=${8:-}
+for threshold in "$rssi" "$rssi24"; do
+    case "$threshold" in ''|0|-[3-9][0-9]) ;; *) exit 2 ;; esac
+    [ -z "$threshold" ] || [ "$threshold" -ge -94 ]
+done
 case "$channel24" in ''|auto|1|6|11) ;; *) exit 2 ;; esac
 if [ -n "$channel24" ]; then
     [ "$(uci get wireless.radio1.band)" = 2g ]
@@ -16,6 +20,7 @@ scope=/etc/unicube/wireless-cutover
 candidate=$scope/candidate/wireless
 attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
 live5() {
+    [ -z "$rssi" ] || grep -Fxq "rssi_reject_assoc_rssi=$rssi" /var/run/hostapd-phy0.conf 2>/dev/null || return 1
     iw dev | awk -v ch="$channel" -v width="$width" -v power="$power" '
         FILENAME==ARGV[1] { if ($1 ~ /^phy0-ap[0-9]+$/) expected[$1]=1; next }
         /Interface / { iface=$2 }
@@ -32,9 +37,11 @@ live5() {
 saved5() {
     [ "$(uci get wireless.radio0.channel)" = "$channel" ] &&
     [ "$(uci get wireless.radio0.htmode)" = "VHT$width" ] &&
-    [ "${power#auto}" = "$(uci -q get wireless.radio0.txpower || :)" ]
+    [ "${power#auto}" = "$(uci -q get wireless.radio0.txpower || :)" ] &&
+    { [ -z "$rssi" ] || [ "$(uci -q get wireless.radio0.rssi_reject_assoc_rssi || printf 0)" = "$rssi" ]; }
 }
 live24() {
+    [ -z "$rssi24" ] || grep -Fxq "rssi_reject_assoc_rssi=$rssi24" /var/run/hostapd-phy1.conf 2>/dev/null || return 1
     [ -z "$channel24" ] && return 0
     iw dev | awk -v ch="$channel24" '
         FILENAME==ARGV[1] { if ($1 ~ /^phy1-ap[0-9]+$/) expected[$1]=1; next }
@@ -46,7 +53,8 @@ live24() {
         }' "$scope/interfaces" -
 }
 saved24() {
-    [ -z "$channel24" ] || [ "$(uci get wireless.radio1.channel)" = "$channel24" ]
+    { [ -z "$channel24" ] || [ "$(uci get wireless.radio1.channel)" = "$channel24" ]; } &&
+    { [ -z "$rssi24" ] || [ "$(uci -q get wireless.radio1.rssi_reject_assoc_rssi || printf 0)" = "$rssi24" ]; }
 }
 live() { live5 && live24; }
 saved() { saved5 && saved24; }
@@ -87,7 +95,7 @@ if [ -n "$channel24" ] && [ "$channel24" != auto ]; then
         END {exit !(ok && !bad)}'
 fi
 failure=/tmp/unicube-radio5-failure
-request="$channel $width $power${channel24:+ $channel24}"
+request="$channel $width $power${channel24:+ $channel24}${rssi:+ rssi=$rssi}${rssi24:+ rssi24=$rssi24}"
 [ ! -f "$failure" ] || [ "$(cat "$failure")" != "$request" ]
 work=$(mktemp -d /tmp/unicube-radio5.XXXXXX)
 cp -p "$candidate" "$work/wireless"
@@ -148,17 +156,22 @@ if ! { saved5 && live5; }; then
     uci set "wireless.radio0.channel=$channel"
     uci set "wireless.radio0.htmode=VHT$width"
     if [ "$power" = auto ]; then uci -q delete wireless.radio0.txpower || :; else uci set "wireless.radio0.txpower=$power"; fi
+    if [ -n "$rssi" ]; then
+        uci set "wireless.radio0.rssi_reject_assoc_rssi=$rssi"
+    fi
     changed5=1
     restart 0
     wait_live live5
     wait_live radio_ready 0
 fi
 if ! { saved24 && live24; }; then
-    uci set "wireless.radio1.channel=$channel24"
+    if [ -n "$channel24" ]; then uci set "wireless.radio1.channel=$channel24"; fi
+    if [ -n "$rssi24" ]; then uci set "wireless.radio1.rssi_reject_assoc_rssi=$rssi24"; fi
     changed24=1
     restart 1
     wait_live live24
-    restore_pilot
+    wait_live radio_ready 1
+    wait_live restore_pilot
 fi
 for n in $(seq 1 30); do
     if live && "$attest" --attest-wlans; then

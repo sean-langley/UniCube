@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "config-scope.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -47,6 +48,22 @@ static int compare(const void *a, const void *b)
     if (x->ref || y->ref) {
         if (!x->ref || !y->ref)
             return x->ref ? 1 : -1;
+        /* Lock entries are ordered by membership within each ACL row. */
+        bool xa = !memcmp(x->start, "macacl.", 7) && x->ref[-1] != '.' &&
+                  !strncmp(x->ref, ".mac=", 5);
+        bool ya = !memcmp(y->start, "macacl.", 7) && y->ref[-1] != '.' &&
+                  !strncmp(y->ref, ".mac=", 5);
+        if (xa || ya) {
+            if (xa != ya)
+                return xa ? 1 : -1;
+            size_t xl = strcspn(x->start + 7, "."), yl = strcspn(y->start + 7, ".");
+            if (xl != yl)
+                return xl > yl ? 1 : -1;
+            int row = memcmp(x->start + 7, y->start + 7, xl);
+            if (row)
+                return row;
+            return memcmp(x->ref + 5, y->ref + 5, 17);
+        }
         size_t xp = strcspn(x->start, "0123456789"), yp = strcspn(y->start, "0123456789");
         if (xp != yp)
             return xp > yp ? 1 : -1;
@@ -74,8 +91,22 @@ static int compare(const void *a, const void *b)
 
 /* UniFi renumbers these generated interface-reference lists when WLAN
  * order changes. Their values and multiplicities are still compared. */
-static const char *reference(const char *line, size_t len)
+static const char *reference(const char *line, size_t len, bool acl_order)
 {
+    static const char acl[] = "macacl.";
+    if (acl_order && len > sizeof(acl) && !memcmp(line, acl, sizeof(acl) - 1)) {
+        const char *row = line + sizeof(acl) - 1;
+        size_t digits = strspn(row, "0123456789");
+        if (digits && len > (size_t)(row - line) + digits + 5 &&
+            !memcmp(row + digits, ".acl.", 5)) {
+            const char *entry = row + digits + 5;
+            size_t index = strspn(entry, "0123456789");
+            const char *field = entry + index;
+            if (index && len == (size_t)(field - line) + 22 &&
+                !memcmp(field, ".mac=", 5))
+                return field;
+        }
+    }
     static const struct { const char *table, *suffix; } lists[] = {
         {"qos.if.", ".devname="}, {"qos.vap.", ".devname="},
         {"macacl.", ".devname="}, {"ebtables.", ".cmd="},
@@ -95,7 +126,7 @@ static const char *reference(const char *line, size_t len)
 }
 
 static bool collect(const char *config, const char *const keys[], size_t count,
-                    char values[][16], bool references, struct record **rows, size_t *used)
+                    char values[][16], bool references, bool acl_order, struct record **rows, size_t *used)
 {
     size_t capacity = 0;
     for (const char *p = config; *p; p++)
@@ -123,10 +154,53 @@ static bool collect(const char *config, const char *const keys[], size_t count,
             break;
         }
         if (i == count && len)
-            (*rows)[(*used)++] = (struct record){config, len, references ? reference(config, len) : NULL};
+            (*rows)[(*used)++] = (struct record){config, len, references ? reference(config, len, acl_order) : NULL};
         config += len + (config[len] == '\n');
     }
     return seen == (1u << count) - 1;
+}
+
+static void report_field(const char *side, const struct record *row)
+{
+    const char *end = memchr(row->start, '=', row->length);
+    if (!end)
+        return;
+    size_t n = (size_t)(end - row->start);
+    if (n && n <= 80 &&
+        strspn(row->start, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == n)
+        fprintf(stderr, "UniCube WLAN creation %s field: %.*s\n", side, (int)n, row->start);
+}
+
+bool uc_config_scope_creation(const char *baseline, const char *incoming)
+{
+    struct record *a = NULL, *b = NULL;
+    size_t na = 0, nb = 0;
+    bool ok = collect(baseline, NULL, 0, NULL, true, true, &a, &na) &&
+              collect(incoming, NULL, 0, NULL, true, true, &b, &nb);
+    if (ok) {
+        qsort(a, na, sizeof(*a), compare);
+        qsort(b, nb, sizeof(*b), compare);
+        size_t i = 0;
+        while (i < na && i < nb && !compare(&a[i], &b[i]))
+            i++;
+        ok = i == na && i == nb;
+        for (size_t j = i, reported = 0; reported < 12 && (i < na || j < nb);) {
+            int order = i == na ? 1 : j == nb ? -1 : compare(&a[i], &b[j]);
+            if (!order) {
+                i++;
+                j++;
+                continue;
+            }
+            if (order < 0)
+                report_field("expected", &a[i++]);
+            else
+                report_field("received", &b[j++]);
+            reported++;
+        }
+    }
+    free(a);
+    free(b);
+    return ok;
 }
 
 bool uc_config_scope_refs(const char *baseline, const char *incoming,
@@ -136,8 +210,8 @@ bool uc_config_scope_refs(const char *baseline, const char *incoming,
         return false;
     struct record *a = NULL, *b = NULL;
     size_t na = 0, nb = 0;
-    bool ok = collect(baseline, keys, count, NULL, references, &a, &na) &&
-              collect(incoming, keys, count, values, references, &b, &nb) && na == nb;
+    bool ok = collect(baseline, keys, count, NULL, references, false, &a, &na) &&
+              collect(incoming, keys, count, values, references, false, &b, &nb) && na == nb;
     if (ok) {
         qsort(a, na, sizeof(*a), compare);
         qsort(b, nb, sizeof(*b), compare);
@@ -153,4 +227,81 @@ bool uc_config_scope(const char *baseline, const char *incoming,
                      const char *const keys[], size_t count, char values[][16])
 {
     return uc_config_scope_refs(baseline, incoming, keys, count, values, false);
+}
+
+bool uc_config_radio_rssi(char *config, int dbm[2])
+{
+    static const char *const fields[] = {
+        "status=true", "radio=", "loadbalance.status=false",
+        "minrssi.status=true", "minrssi.rssi=",
+    };
+    unsigned global = 0, seen[2] = {0, 0};
+    int threshold[2] = {0, 0};
+    bool disabled = false;
+    for (const char *line = config; *line;) {
+        size_t n = strcspn(line, "\n");
+        if (n >= 7 && !memcmp(line, "stamgr.", 7)) {
+            const char *field = line + 7;
+            size_t len = n - 7;
+            if ((len == 14 && !memcmp(field, "status=enabled", len)) ||
+                (len == 15 && !memcmp(field, "status=disabled", len))) {
+                if (global & 1)
+                    return false;
+                global |= 1;
+                disabled = len == 15;
+            } else if (len == 10 && !memcmp(field, "interval=1", len)) {
+                if (global & 2)
+                    return false;
+                global |= 2;
+            } else {
+                if (len < 3 || (field[0] != '1' && field[0] != '2') || field[1] != '.')
+                    return false;
+                unsigned radio = (unsigned)(field[0] - '1');
+                field += 2;
+                len -= 2;
+                unsigned i = 0;
+                for (; i < sizeof(fields) / sizeof(fields[0]); i++) {
+                    size_t k = strlen(fields[i]);
+                    if (len >= k && !memcmp(field, fields[i], k))
+                        break;
+                }
+                if (i == sizeof(fields) / sizeof(fields[0]) || (seen[radio] & (1u << i)))
+                    return false;
+                size_t k = strlen(fields[i]);
+                if (i == 1) {
+                    if (len != k + 2 || memcmp(field + k, radio ? "na" : "ng", 2))
+                        return false;
+                } else if (i == 4) {
+                    if (len <= k || len > k + 2 || strspn(field + k, "0123456789") != len - k)
+                        return false;
+                    int encoded = atoi(field + k);
+                    if (encoded < 1 || encoded > 65)
+                        return false;
+                    threshold[radio] = encoded - 95;
+                } else if (len != k) {
+                    return false;
+                }
+                seen[radio] |= 1u << i;
+            }
+        }
+        line += n + (line[n] == '\n');
+    }
+    if (disabled ? global != 1 || seen[0] || seen[1] :
+        global != 3 || (!seen[0] && !seen[1]) ||
+        (seen[0] && seen[0] != 31) || (seen[1] && seen[1] != 31))
+        return false;
+    char *out = config;
+    for (char *line = config; *line;) {
+        size_t n = strcspn(line, "\n");
+        size_t length = n + (line[n] == '\n');
+        if (n < 7 || memcmp(line, "stamgr.", 7)) {
+            memmove(out, line, length);
+            out += length;
+        }
+        line += length;
+    }
+    *out = '\0';
+    dbm[0] = threshold[0];
+    dbm[1] = threshold[1];
+    return true;
 }

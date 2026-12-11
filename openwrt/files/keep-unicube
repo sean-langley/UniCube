@@ -12,3 +12,4 @@
 /etc/unicube/client-locks
 /etc/unicube/client-lock-config
 /etc/unicube/client-lock-pending
+/etc/unicube/wlan-edit-config

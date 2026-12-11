@@ -239,6 +239,8 @@ static bool scoped_helper_name(const char *helper, const char *method, char valu
         if (values)
             execl(helper, helper, method, values[0], values[1], values[2],
                   values[3], values[4], ssid, (char *)NULL);
+        else if (ssid && !strncmp(method, "--management-port2-", 19))
+            execl(helper, helper, method, ssid, (char *)NULL);
         else
             execl(helper, helper, method, (char *)NULL);
         _exit(127);
@@ -551,6 +553,415 @@ static bool save_lock_snapshot(const char *config)
     return false;
 }
 
+/* A local marker enables a bounded inventory of controller field names.
+ * Never log the values or unrecognized field names. */
+static void trace_radius_fields(const char *config)
+{
+    static const char *const fields[] = {
+        "ip", "port", "secret", "ca_cert", "client_cert", "private_key",
+        "private_key_passwd"
+    };
+    unsigned reported = 0;
+    for (const char *line = config; *line && reported < 64;) {
+        size_t length = strcspn(line, "\n");
+        if (length > 4 && !memcmp(line, "aaa.", 4)) {
+            const char *row = line + 4;
+            size_t digits = strspn(row, "0123456789");
+            const char *kind = row + digits;
+            if (digits && digits <= 5 && length >= 4 + digits + 16 &&
+                (!memcmp(kind, ".radius.auth.", 13) || !memcmp(kind, ".radius.acct.", 13))) {
+                const char *index = kind + 13;
+                size_t index_digits = strspn(index, "0123456789");
+                if (index_digits && index_digits <= 3 &&
+                    length > (size_t)(index - line) + index_digits && index[index_digits] == '.') {
+                    const char *name = index + index_digits + 1;
+                    size_t remaining = length - (size_t)(name - line);
+                    for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
+                        size_t size = strlen(fields[i]);
+                        if (remaining > size && name[size] == '=' &&
+                            !memcmp(name, fields[i], size)) {
+                            fprintf(stderr, "UniCube RADIUS wire field %.*s%s\n",
+                                    (int)(name - line), line, fields[i]);
+                            reported++;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        line += length + (line[length] == '\n');
+    }
+}
+
+#define WLAN_SNAPSHOT "/etc/unicube/wlan-edit-config"
+
+static bool write_radius_group(FILE *plan, const struct uc_radius_server *servers,
+                               size_t count)
+{
+    if (fprintf(plan, "%zu\n", count) < 0)
+        return false;
+    if (count && fprintf(plan, "%u\n%s\n", servers[0].port, servers[0].secret) < 0)
+        return false;
+    for (size_t i = 0; i < count; i++)
+        if (fprintf(plan, "%s\n", servers[i].address) < 0)
+            return false;
+    return true;
+}
+
+static bool verify_live_wlan_rates(bool five_ghz, const struct uc_wlan_edit *rates)
+{
+    char data[8], beacon[8], management[8];
+    snprintf(data, sizeof(data), "%u", rates->data_rate);
+    snprintf(beacon, sizeof(beacon), "%u", rates->beacon_rate);
+    snprintf(management, sizeof(management), "%u", rates->management_rate);
+    pid_t child = fork();
+    if (child == 0) {
+        execl("/bin/sh", "sh", "/usr/libexec/unicube-lab/wlan-edit-apply.sh",
+              "check-rates", five_ghz ? "5g" : "2g", data, beacon, management,
+              rates->cck_rates ? "1" : "0", rates->pureg ? "1" : "0", (char *)NULL);
+        _exit(127);
+    }
+    if (child < 0)
+        return false;
+    int status;
+    pid_t result;
+    do { result = waitpid(child, &status, 0); } while (result < 0 && errno == EINTR);
+    return result == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool run_wlan_edit(const struct uc_wlan_change *changes, size_t count,
+                          const struct uc_wlan_create *creates, size_t create_count,
+                          const struct uc_wlan_remove *removes, size_t remove_count,
+                          const char *pending, const char *incoming)
+{
+    FILE *plan = tmpfile();
+    if (!plan)
+        return false;
+    bool ok = true;
+    if (create_count)
+        ok = fprintf(plan, "%zu\n", create_count) > 0;
+    for (size_t i = 0; i < create_count && ok; i++) {
+        const struct uc_wlan_create *create = &creates[i];
+        ok = fprintf(plan, "%s|%s|%s|%s|%d|%d|%d|%d|%d|%u|%u|%u|%u|%u|%u|%d|%d|%zu|%s\n%s\n",
+                     create->five_ghz ? "5g" : "2g", create->section,
+                     create->edit.ssid, create->edit.mode, create->edit.pmf, create->edit.rrm, create->edit.bss_transition,
+                     create->edit.hidden, create->edit.uapsd,
+                     create->edit.dtim, create->edit.eapol, create->edit.group_rekey,
+                     create->edit.data_rate, create->edit.beacon_rate,
+                     create->edit.management_rate, create->edit.cck_rates, create->edit.pureg, create->deny_count,
+                     create->isolation_id, create->key) > 0;
+        for (size_t j = 0; j < create->deny_count && ok; j++)
+            ok = fprintf(plan, "%s\n", create->deny[j]) > 0;
+        if (ok && create->enterprise.auth_count)
+            ok = fprintf(plan, "%d\n", create->enterprise.okc) > 0 &&
+                 write_radius_group(plan, create->enterprise.auth, create->enterprise.auth_count) &&
+                 write_radius_group(plan, create->enterprise.accounting, create->enterprise.accounting_count);
+    }
+    for (size_t i = 0; i < count && ok; i++) {
+        const struct uc_wlan_change *c = &changes[i];
+        ok = fprintf(plan, "%s|%s|%s|%d|%s|%s|%d|%s|%d|%d|%s\n",
+                     c->five_ghz ? "5g" : "2g", c->old.ssid, c->old.mode, c->old.pmf,
+                     c->next.ssid, c->next.mode, c->next.pmf,
+                     c->isolation_changed ? c->id : "", c->isolation_requested, !!c->radius_row[0],
+                     c->steering_changed ? (c->steering_requested ? "1" : "0") : "") > 0;
+        if (ok && c->radius_row[0]) {
+            struct uc_wlan_enterprise radius;
+            ok = uc_wlan_enterprise_security(incoming, c->radius_row, &radius) &&
+                 write_radius_group(plan, radius.auth, radius.auth_count) &&
+                 write_radius_group(plan, radius.accounting, radius.accounting_count);
+        }
+    }
+    for (size_t i = 0; i < remove_count && ok; i++)
+        ok = fprintf(plan, "%s|%s|%s\n", removes[i].five_ghz ? "5g" : "2g",
+                     removes[i].section, removes[i].ssid) > 0;
+    ok = ok && !fflush(plan) && !fseek(plan, 0, SEEK_SET);
+    pid_t child = ok ? fork() : -1;
+    if (!child) {
+        if (dup2(fileno(plan), STDIN_FILENO) >= 0)
+            execl("/bin/sh", "sh", "/usr/libexec/unicube-lab/wlan-edit-apply.sh",
+                  create_count ? "create" : remove_count ? "remove" : "edit", pending, (char *)NULL);
+        _exit(127);
+    }
+    fclose(plan);
+    int status;
+    pid_t result;
+    if (child < 0)
+        return false;
+    do {
+        result = waitpid(child, &status, 0);
+    } while (result < 0 && errno == EINTR);
+    return result == child && WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
+/* The baseline may include an independently managed runtime pilot.
+ * Require each WLAN introduced or renamed by the shared helper to be
+ * present in the attested native inventory before reusing its snapshot. */
+static bool wlan_snapshot_matches_inventory(const char *baseline, const char *saved)
+{
+    struct uc_wlan_binding old[UC_MAX_WLANS], current[UC_MAX_WLANS];
+    size_t previous = uc_wlan_bindings(baseline, old);
+    size_t count = uc_wlan_bindings(saved, current);
+    if (!previous || !count)
+        return false;
+    for (size_t i = 0; i < count; i++) {
+        bool unchanged = false;
+        for (size_t j = 0; j < previous; j++)
+            if (current[i].five_ghz == old[j].five_ghz &&
+                !strcmp(current[i].id, old[j].id) &&
+                !strcmp(current[i].ssid, old[j].ssid)) {
+                unchanged = true;
+                break;
+            }
+        char iface[16];
+        if (!unchanged && !lock_interface(&current[i], iface))
+            return false;
+    }
+    return true;
+}
+
+/* Legacy profiles may still match after a native WLAN is paused.
+ * Route disappearing live WLANs through the transaction before those
+ * profiles can acknowledge the controller configuration. */
+static bool managed_wlan_missing(const char *incoming)
+{
+    char *saved = read_baseline(WLAN_SNAPSHOT);
+    if (!saved)
+        return false;
+    struct uc_wlan_binding old[UC_MAX_WLANS], next[UC_MAX_WLANS];
+    size_t count = uc_wlan_bindings(saved, old);
+    size_t remaining = uc_wlan_bindings(incoming, next);
+    free(saved);
+    for (size_t i = 0; i < count; i++) {
+        bool known = false;
+        for (size_t j = 0; j < remaining; j++)
+            if (old[i].five_ghz == next[j].five_ghz &&
+                !strcmp(old[i].id, next[j].id)) {
+                known = true;
+                break;
+            }
+        char iface[16];
+        if (!known && lock_interface(&old[i], iface))
+            return true;
+    }
+    return false;
+}
+
+static bool live_acl_matches(const char *iface, char macs[][18], size_t count)
+{
+    char command[96];
+    snprintf(command, sizeof(command), "hostapd_cli -i %s deny_acl SHOW", iface);
+    FILE *reply = popen(command, "r");
+    if (!reply)
+        return false;
+    char line[128];
+    bool seen[UC_WLAN_LOCK_LIMIT] = {0};
+    size_t matched = 0;
+    bool valid = true;
+    while (fgets(line, sizeof(line), reply)) {
+        size_t length = strcspn(line, " \t\r\n");
+        if (!length)
+            continue;
+        size_t index = 0;
+        while (index < count && (length != 17 || memcmp(line, macs[index], 17)))
+            index++;
+        if (index == count || seen[index]) {
+            valid = false;
+            break;
+        }
+        seen[index] = true;
+        matched++;
+    }
+    return pclose(reply) == 0 && valid && matched == count;
+}
+
+static bool live_wlan_acls_match(const char *incoming, int pilot_pmf)
+{
+    struct uc_wlan_binding bindings[UC_MAX_WLANS];
+    size_t count = uc_wlan_bindings(incoming, bindings);
+    if (!count)
+        return false;
+    for (size_t i = 0; i < count; i++) {
+        const struct uc_wlan_binding *binding = &bindings[i];
+        char iface[16], macs[UC_WLAN_LOCK_LIMIT][18];
+        size_t entries;
+        unsigned row;
+        if (!uc_lock_creation_row(incoming, binding->name, &row, macs, &entries) || !row)
+            return false;
+        if (!lock_interface(binding, iface)) {
+            if (pilot_pmf < 0 || binding->five_ghz ||
+                strcmp(binding->ssid, "UniCube Options Pilot"))
+                return false;
+            strcpy(iface, "uc-test1");
+        }
+        if (!live_acl_matches(iface, macs, entries))
+            return false;
+    }
+    return true;
+}
+
+/* Compare the whole configuration after removing only the VLAN matrix. */
+static void remove_port_vlan_matrix(char *config)
+{
+    char *out = config;
+    for (char *line = config; *line;) {
+        size_t len = strcspn(line, "\n");
+        size_t size = len + (line[len] == '\n');
+        unsigned slot, port;
+        int pos = -1;
+        bool vlan = (len == 21 && !memcmp(line, "switch.status=enabled", len)) ||
+                    (len == 22 && !memcmp(line, "switch.status=disabled", len)) ||
+                    !strncmp(line, "switch.vlan.status=", 19);
+        if (!vlan && sscanf(line, "switch.vlan.%4u.%n", &slot, &pos) == 1 && pos >= 0)
+            vlan = !strncmp(line + pos, "id=", 3) || !strncmp(line + pos, "mode=", 5) ||
+                   !strncmp(line + pos, "status=", 7) || !strncmp(line + pos, "port.", 5);
+        if (!vlan && sscanf(line, "switch.port.%4u.pvid=%n", &port, &pos) == 1 && pos >= 0)
+            vlan = (size_t)pos < len;
+        if (!vlan) {
+            memmove(out, line, size);
+            out += size;
+        }
+        line += size;
+    }
+    *out = 0;
+}
+
+static bool port_vlan_scope(const char *baseline, const char *incoming, int rssi[2])
+{
+    char *saved = read_baseline(WLAN_SNAPSHOT);
+    char *request = strdup(incoming);
+    bool match = false;
+    char options_path[1024];
+    int len = snprintf(options_path, sizeof(options_path), "%s.wlan-options", baseline);
+    char *options = len > 0 && (size_t)len < sizeof(options_path) ?
+                    read_baseline(options_path) : NULL;
+    bool inventory = saved && wlan_snapshot_matches_inventory(baseline, saved);
+    if (!inventory && saved && options && wlan_snapshot_matches_inventory(options, saved)) {
+        char live[5][16] = {"1", "2", "1", "0", "auto"};
+        for (unsigned pmf = 0; pmf <= 2; pmf++) {
+            live[3][0] = (char)('0' + pmf);
+            if (scoped_helper("/usr/libexec/unicube-lab/management-dispatch.sh",
+                              "--health-wlan-options", live) &&
+                live_wlan_acls_match(incoming, (int)pmf)) {
+                inventory = true;
+                break;
+            }
+        }
+    }
+    if (saved && request && inventory) {
+        int previous_rssi[2];
+        ignore_display_name(saved);
+        normalize_auto_power(saved);
+        remove_port_vlan_matrix(saved);
+        remove_port_vlan_matrix(request);
+        bool saved_radio = uc_config_radio_rssi(saved, previous_rssi);
+        bool requested_radio = uc_config_radio_rssi(request, rssi);
+        if (!saved_radio || !requested_radio)
+            fprintf(stderr, "UniCube Port 2 station management invalid (saved=%d requested=%d)\n",
+                    saved_radio, requested_radio);
+        else if (!(match = uc_config_scope_creation(saved, request)))
+            fputs("UniCube Port 2 push has unrelated configuration changes\n", stderr);
+    } else {
+        fputs("UniCube Port 2 saved WLAN inventory unavailable or mismatched\n", stderr);
+    }
+    free(options);
+    free(request);
+    free(saved);
+    return match;
+}
+
+static bool managed_wlan_edit(const char *baseline, const char *incoming, int pilot_pmf)
+{
+    struct uc_wlan_change changes[UC_MAX_WLANS];
+    char *saved = read_baseline(WLAN_SNAPSHOT);
+    if (saved && !wlan_snapshot_matches_inventory(baseline, saved)) {
+        free(saved);
+        saved = NULL;
+    }
+    struct uc_lock_delta reordered;
+    bool restore_pilot = saved && pilot_pmf < 0 &&
+        uc_lock_delta(saved, incoming, &reordered) &&
+        !(reordered.added | reordered.removed);
+    if (saved && pilot_pmf < 0 &&
+        (restore_pilot || uc_config_scope_creation(saved, incoming)) &&
+        scoped_helper("/usr/libexec/unicube-lab/management-dispatch.sh",
+                      "--restore-wlan-options", NULL)) {
+        char options[5][16] = {"1", "2", "1", "0", "auto"};
+        for (unsigned pmf = 0; pmf <= 2; pmf++) {
+            options[3][0] = (char)('0' + pmf);
+            if (scoped_helper("/usr/libexec/unicube-lab/management-dispatch.sh",
+                              "--health-wlan-options", options)) {
+                pilot_pmf = (int)pmf;
+                break;
+            }
+        }
+    }
+    if (saved && pilot_pmf >= 0) {
+        size_t capacity = strlen(saved) + 256;
+        char *expanded = realloc(saved, capacity);
+        if (expanded) {
+            saved = expanded;
+            uc_wlan_reconcile_options(saved, capacity, incoming, "UniCube Options Pilot",
+                                      "wifi0", true, (unsigned)pilot_pmf, "2", true);
+        }
+    }
+    if (saved && uc_config_scope(saved, incoming, NULL, 0, NULL) &&
+        (!restore_pilot || live_wlan_acls_match(incoming, pilot_pmf))) {
+        free(saved);
+        return true;
+    }
+    if (saved && uc_lock_delta(saved, incoming, &reordered) &&
+        !(reordered.added | reordered.removed) && live_wlan_acls_match(incoming, pilot_pmf)) {
+        fprintf(stderr, "UniCube verified reordered WLAN ACLs against hostapd\n");
+        free(saved);
+        return true;
+    }
+    size_t count = uc_wlan_plan_edits(saved ? saved : baseline, incoming, changes);
+    struct uc_wlan_create creations[UC_MAX_WLANS];
+    size_t create = count ? 0 : uc_wlan_plan_create_checked(saved ? saved : baseline, incoming, creations, verify_live_wlan_rates);
+    struct uc_wlan_remove removals[UC_MAX_WLANS];
+    size_t remove = !count && !create && saved ?
+                    uc_wlan_plan_remove(saved, incoming, removals) : 0;
+    if (!count && !create && !remove) {
+        struct uc_lock_delta acl;
+        const char *reference = saved ? saved : baseline;
+        fprintf(stderr, "UniCube WLAN comparison: saved snapshot %s, pilot PMF %d, ACL-only delta %s\n",
+                saved ? "available" : "unavailable", pilot_pmf,
+                uc_lock_same_scope(reference, incoming) ? "yes" : "no");
+        if (uc_lock_delta(reference, incoming, &acl))
+            fprintf(stderr, "UniCube WLAN ACL row changes: add=%#x remove=%#x\n",
+                    acl.added, acl.removed);
+        bool same_effective_config = uc_config_scope_creation(reference, incoming);
+        if (saved && same_effective_config && live_wlan_acls_match(incoming, pilot_pmf)) {
+            fputs("UniCube verified equivalent WLAN configuration and live ACLs\n", stderr);
+            free(saved);
+            return true;
+        }
+    }
+    free(saved);
+    if (!count && !create && !remove) {
+        struct uc_wlan_binding bindings[UC_MAX_WLANS];
+        fprintf(stderr, "UniCube WLAN transaction did not produce a plan (%zu incoming bindings)\n",
+                uc_wlan_bindings(incoming, bindings));
+        return false;
+    }
+
+    char pending[] = WLAN_SNAPSHOT ".XXXXXX";
+    int fd = mkstemp(pending);
+    if (fd < 0)
+        return false;
+    FILE *file = fdopen(fd, "w");
+    bool ok = file && fputs(incoming, file) >= 0 && !fflush(file) && !fsync(fd);
+    if (file ? fclose(file) : close(fd))
+        ok = false;
+    if (ok && run_wlan_edit(changes, count, creations, create, removals, remove, pending, incoming)) {
+        fprintf(stderr, "UniCube WLAN transaction applied: %zu created, %zu edited, %zu removed\n",
+                create, count, remove);
+        return true;
+    }
+    unlink(pending);
+    return false;
+}
+
 static bool apply_client_lock(struct session *s, const char *baseline, char *incoming)
 {
     if (!access(LOCK_PENDING, F_OK))
@@ -715,10 +1126,12 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
     } else if (s->adopted && s->gcm && !strcmp(type, "setparam")) {
         struct json_object *system_cfg;
         if (json_object_object_get_ex(root, "system_cfg", &system_cfg)) {
-            s->binding_count = uc_wlan_bindings(field(root, "system_cfg"), s->bindings);
+            const char *config = field(root, "system_cfg");
+            if (!access("/etc/unicube/trace-radius-fields", F_OK))
+                trace_radius_fields(config);
+            s->binding_count = uc_wlan_bindings(config, s->bindings);
             if (baseline) {
                 char *before = read_baseline(baseline);
-                const char *config = field(root, "system_cfg");
                 char old[33], key[65], version[64];
                 if (attest) {
                     const char *name = preview;
@@ -736,7 +1149,38 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                     bool dynamic_static = false;
                     bool lock_restore = false;
                     *pilot_passed = before && managed_version(root, mgmt, baseline, version);
-                    if (*pilot_passed && !five_ghz) {
+                    if (*pilot_passed && !five_ghz && comparison && uc_aircube_ac()) {
+                        enum uc_port2_vlan99 vlan = uc_port2_vlan99_request(comparison);
+                        bool active = !access("/tmp/unicube-controller-port2-vlan99", F_OK);
+                        int rssi[2];
+                        if (vlan == UC_PORT2_VLAN_INVALID) {
+                            fputs("UniCube Port 2 VLAN matrix rejected\n", stderr);
+                            *pilot_passed = false;
+                        } else if ((active || strstr(comparison, "switch.vlan.status=enabled")) &&
+                                 port_vlan_scope(baseline, comparison, rssi)) {
+                            snprintf(pilot_ssid, sizeof(pilot_ssid), "%d:%d", rssi[1], rssi[0]);
+                            second = vlan == UC_PORT2_VLAN_TAGGED ?
+                                "--management-port2-tagged" : "--management-port2-default";
+                        } else if (active || vlan == UC_PORT2_VLAN_TAGGED)
+                            *pilot_passed = false;
+                    }
+                    if (*pilot_passed && !second && !five_ghz && comparison &&
+                        managed_wlan_missing(comparison)) {
+                        char path[1024];
+                        int n = snprintf(path, sizeof(path), "%s.wlan-options", baseline);
+                        char *approved = n > 0 && (size_t)n < sizeof(path) ? read_baseline(path) : NULL;
+                        *pilot_passed = false;
+                        if (approved && scoped_helper(helper, "--attest-wlans", NULL)) {
+                            ignore_display_name(approved);
+                            normalize_auto_power(approved);
+                            if (managed_wlan_edit(approved, comparison, -1)) {
+                                second = "--attest-lock-wlans";
+                                *pilot_passed = true;
+                            }
+                        }
+                        free(approved);
+                    }
+                    if (*pilot_passed && !five_ghz && !second) {
                         static const struct { const char *suffix, *method; } profiles[] = {
                             {".second", "--ensure-second"},
                             {".second-sae", "--ensure-second-sae"},
@@ -748,7 +1192,6 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             {".channel44", "--management-channel44"},
                             {".channel-auto", "--management-channel-auto"},
                             {".channel6", "--management-channel6"},
-                            {".vlan99", "--management-vlan99"},
                             {".five", "--management-remove-vlan99"},
                         };
                         for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); i++) {
@@ -818,6 +1261,46 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                                                             radio_values);
                             if (test_wlan)
                                 second = "--management-wlan-options";
+                            if (!second && scoped_helper(helper, "--attest-wlans", NULL)) {
+                                char live_options[5][16] = {"1", "2", "1", "1", "auto"};
+                                int pilot_pmf = -1;
+                                for (unsigned pmf = 0; pmf <= 2; pmf++) {
+                                    live_options[3][0] = (char)('0' + pmf);
+                                    if (!scoped_helper(helper, "--health-wlan-options", live_options))
+                                        continue;
+                                    pilot_pmf = (int)pmf;
+                                    size_t capacity = strlen(approved) + 256;
+                                    char *expanded = realloc(approved, capacity);
+                                    if (expanded) {
+                                        approved = expanded;
+                                        uc_wlan_reconcile_options(approved, capacity, comparison,
+                                                                   "UniCube Options Pilot", "wifi0", true, pmf,
+                                                                   live_options[1], true);
+                                    }
+                                    break;
+                                }
+                                char *saved_radio = read_baseline(WLAN_SNAPSHOT);
+                                char *requested_radio = saved_radio ? strdup(comparison) : NULL;
+                                int old_rssi[2], new_rssi[2];
+                                if (requested_radio) {
+                                    ignore_display_name(saved_radio);
+                                    normalize_auto_power(saved_radio);
+                                    if (uc_config_radio_rssi(saved_radio, old_rssi) &&
+                                        uc_config_radio_rssi(requested_radio, new_rssi) &&
+                                        (radio5_values(saved_radio, requested_radio, radio_values) ||
+                                         (uc_config_scope_creation(saved_radio, requested_radio) &&
+                                          radio5_values(requested_radio, requested_radio, radio_values))) &&
+                                        live_wlan_acls_match(comparison, pilot_pmf)) {
+                                        snprintf(pilot_ssid, sizeof(pilot_ssid), "%d:%d", new_rssi[1], new_rssi[0]);
+                                        second = "--management-radio5";
+                                        radio5 = true;
+                                    }
+                                }
+                                free(requested_radio);
+                                free(saved_radio);
+                                if (!second && managed_wlan_edit(approved, comparison, pilot_pmf))
+                                    second = "--attest-lock-wlans";
+                            }
                             free(approved);
                         }
                     }
@@ -840,7 +1323,7 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             dynamic_static ? "--management-static-values" :
                             !strcmp(second, "--management-remove-vlan99") ? "--remove-vlan99" : second,
                             dynamic_static ? static_address : (radio5 || test_wlan) ? radio_values : NULL,
-                            test_wlan ? pilot_ssid : NULL);
+                            (test_wlan || *pilot_ssid) ? pilot_ssid : NULL);
                     } else if (second) {
                         if (rename_to)
                             name = rename_to;
@@ -858,6 +1341,9 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                     } else {
                         *pilot_passed = false;
                     }
+                    if (second && !strncmp(second, "--management-port2-", 19))
+                        fprintf(stderr, "UniCube Port 2 switch transaction %s\n",
+                                *pilot_passed ? "verified" : "failed");
                     if (*pilot_passed) {
                         s->managed_second = second;
                         if (radio5 || test_wlan)
@@ -1037,7 +1523,7 @@ static struct json_object *payload(const struct session *s, const char *mac,
     json_object_object_add(root, "state", json_object_new_int(s->adopted ? 4 : 1));
     /* The AirCube has a Qualcomm Atheros switch. UniFi uses this capability
      * to include operational link data in the Port Manager port table. */
-    json_object_object_add(root, "fw_caps", json_object_new_int(aircube && ethernet ? 3 | (1 << 4) : 3));
+    json_object_object_add(root, "fw_caps", json_object_new_int(aircube && ethernet ? 3 | (1 << 4) | (1 << 8) : 3));
     if (aircube)
         json_object_object_add(root, "wifi_caps", json_object_new_int((1 << 17) |
             (access(LOCK_PENDING, F_OK) ? (1 << 24) : 0)));
@@ -1150,8 +1636,7 @@ int main(int argc, char **argv)
                                     five_ghz ? "--attest-5ghz" : "--attest";
         if ((*s.managed_name || s.managed_second) &&
             !((!strcmp(health_method, "--attest-lock-wlans") ||
-               !strncmp(health_method, "--management-", 13)) ? scoped_helper_name(helper, !strcmp(health_method, "--management-vlan99") ?
-                                             "--health-vlan99" : !strcmp(health_method, "--management-radio5") ?
+               !strncmp(health_method, "--management-", 13)) ? scoped_helper_name(helper, !strcmp(health_method, "--management-radio5") ?
                                              "--health-radio5" : !strcmp(health_method, "--management-wlan-options") ?
                                              "--health-wlan-options" : !strcmp(health_method, "--management-radio40") ?
                                              "--health-radio40" : !strcmp(health_method, "--management-power12") ?

@@ -1,0 +1,5 @@
+--- a/package/network/services/hostapd/files/hostapd-basic.config
++++ b/package/network/services/hostapd/files/hostapd-basic.config
+@@ -162 +162 @@
+-#CONFIG_WNM=y
++CONFIG_WNM=y

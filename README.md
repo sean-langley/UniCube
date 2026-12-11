@@ -1,44 +1,66 @@
-# UniCube
+# UniCube 0.2.2
 
-The airCube ISP and airCube AC are compact devices designed for ISP deployments. Both have four Ethernet ports and support passive PoE. Port speeds vary by model. On the airCube AC I tested, 64 MiB of RAM and 16 MiB of flash left little room for a UniFi agent alongside OpenWrt. An existing Go-based agent started successfully, then ran out of memory during AP provisioning. [Ubiquiti airCube datasheet](https://dl.ubnt.com/datasheets/aircube/airCube_DS.pdf) · [OpenWrt 25.12.6 ath79/generic downloads](https://downloads.openwrt.org/releases/25.12.6/targets/ath79/generic/)
+UniCube is a native C inform agent for the Ubiquiti AirCube AC running
+OpenWrt 25.12.6. The AirCube profile presents as a UAP-AC-IW and has been
+tested against a disposable UniFi Network 10.4.57 controller. Initial
+adoption can run in inform-only mode. UniFi may show Provisioning while
+the agent withholds acknowledgment of unapplied controller configuration.
 
-I used that project as a protocol reference and worked with Codex on a lightweight C agent. UniCube packages the agent in an OpenWrt image that emulates a UniFi AC In-Wall because its port layout is the closest match for the airCube AC. The physical PoE WAN port is expected to work through OpenWrt and is omitted from UniFi Port Manager. WAN traffic and PoE passthrough were outside this test. This independent beta has been running alongside a genuine AC In-Wall, an AC Pro, and an AC Long Range on my network. [UniFi OpenWrt reference project](https://github.com/antoniocosta/unifi-openwrt/tree/e59f7858977ba6aed365b046961ec03979e72a9c)
+The unsigned mips_24kc APK and the standalone executable run on the
+existing AP-only firmware. Installation defaults to an inactive service.
+An isolated WLAN test path has verified SSID rename, radio and BSS
+telemetry on both bands, and a controller-triggered reboot and recovery.
+Physical tagged VLAN forwarding is deferred. The channel and VLAN
+planners are read-only and do not apply controller pushes.
 
-## What works
+## Repository
 
-- UniFi adoption and telemetry, including wireless clients, Wi-Fi Experience, wired clients, negotiated link speeds, and a read-only uplink in Port Manager.
-- SSID provisioning for validated configurations, with WPA2, WPA3 SAE, and mixed WPA2/WPA3 modes.
-- Firmware starts out as DHCP addressing just like a real In-Wall AC, but allows setting to a static IP within the UniFi UI.
-- Renaming the device within the UniFi UI.
-- Lock to AP is enabled by default on the airCube AC starting with r21. Applying controller locks requires the validated interface inventory and approved controller configuration. UniCube restores saved locks after reboot and clears them when unlocked.
-- UniFi LED control. On, Off, and Locate all function as intended from the UniFi UI.
-- Tagged VLAN provisioning has been tested in that it applies, but functionality has not been fully verified.
+| Path | Purpose |
+| --- | --- |
+| `src/` | Inform codec, HTTP exchange, session state, system telemetry, LED control |
+| `openwrt/` | OpenWrt package recipe, procd service, lab package builder |
+| `tests/interop.py` | Independent CBC, GCM, and enrollment exchanges |
+| `firmware/aircube-ac/` | Recovered board and SPI timing patches |
+| `artifacts/` | Earlier prototype artifacts |
+| `docs/validation.md` | Bench results, hardware baseline, and remaining gates |
+| `docs/upstream.md` | Source review and licensing |
+| `docs/provisioning.md` | Implementation sequence and rollback contract |
 
-## Current limits
+## Build
 
-- The supplied image targets the airCube AC on OpenWrt 25.12.6, ath79/generic. The airCube ISP needs a separate build.
-- Provisioning requires a locally approved baseline. See the release notes for the radio and pilot settings that can change without approving each push. General SSID provisioning, tagged guest networking, and broader port profiles are still limited.
-- Use wired SSH for UniCube firmware updates. UniCube can report the version offered by UniFi to stop retries and leaves the installed OpenWrt firmware in place.
+On Linux, from a shell with GNU make and fakeroot:
 
-## Looking for airCube ISP testers
+```sh
+SOURCE_DATE_EPOCH=1796670000 \
+  ./openwrt/build-staged.sh /path/to/openwrt-25.12.6 ./dist
+```
 
-I'd welcome help porting and testing UniCube on the **airCube ISP**. It needs a separate build for that model (the CPU and network stack differ). Use the r26 sysupgrade image below only on the airCube AC. If you volunteer, start with a spare ISP unit, confirm that its serial console works, and have a known-good image and a recovery procedure ready before flashing. Please share the exact model, OpenWrt version, and what you were able to verify.
+Use an already-populated OpenWrt ath79/generic build tree with the GCC 14.3.0 musl toolchain, target mbedTLS, json-c and zlib development files, and the OpenWrt host `apk` tool. This command was used for the delivered APK. For integration into an SDK or firmware build, copy the project into the build tree's `package/unicube/` and select `unicube` in the package menu. The SDK recipe is supplied for integration. The staged builder produced the verified artifact.
 
-## Installing from OpenWrt
+The independent test takes the executable or an emulator command prefix. It needs Python 3 and `cryptography`.
 
-Download the sysupgrade image and `SHA256SUMS` from the [r26 prerelease](https://github.com/sean-langley/UniCube/releases/tag/v0.2.2-r26).
+```sh
+python3 tests/interop.py qemu-mips -cpu 24Kc -L /path/to/openwrt-rootfs \
+  ./artifacts/unicube-mips_24kc
+```
 
-**Fresh setup:** The agent starts disabled and needs your controller and device details before adoption. The LAN bridge requests DHCP. A settings-preserving upgrade keeps existing UniCube settings and enrollment.
+## Lab use
 
-Use the sysupgrade image on an **airCube AC already running OpenWrt**. Installing OpenWrt from Ubiquiti firmware is outside the scope of this project. The image includes the agent and its provisioning helpers. Managed provisioning requires you to set up enrollment and approved configurations for your own controller.
+On a disposable OpenWrt image, the local package can be installed using:
 
-1. Connect through a wired LAN port. Confirm `cat /tmp/sysinfo/board_name` returns `ubnt,aircube-ac`. Save an OpenWrt configuration backup off the AP and keep a known-good recovery image available.
-2. Verify the image against `SHA256SUMS` on your computer, then copy the sysupgrade image to `/tmp` over SSH. On the AP, run `sysupgrade -T /tmp/unicube-0.2.2-r26-aircube-ac-sysupgrade.bin`. Stop if validation fails. Check memory before staging because `/tmp` uses RAM and loaded radios can leave little headroom.
-3. From wired SSH, run `sysupgrade /tmp/unicube-0.2.2-r26-aircube-ac-sysupgrade.bin` to keep the current configuration. Allow several minutes for the reboot. Reconnect using the existing management address. For a fresh configuration the LAN bridge requests DHCP.
-4. Confirm wired SSH and your Wi-Fi interfaces before enrolling or applying settings. If already enrolled in the UniFi UI, verify the existing device returns Online.
+```sh
+apk --network=no add --allow-untrusted --force-non-repository ./unicube-0.2.2-r1-mips_24kc.apk
+```
 
-The image is AP-focused and ships without LuCI or a local DHCP server. The upstream network supplies DHCP to clients.
+The local APK is unsigned. The dependency set is `libc libgcc1 libmbedtls21 libjson-c5 zlib`. Check that these are installed on the intended firmware before using the constrained AP's package manager. The standalone ELF can also run from `/tmp` without installing an APK.
 
-## Development
+Use a disposable controller, an isolated management network, a fresh locally administered MAC, and a private state path. The factory CBC key is public. Enrollment is an explicit `-e` option and the LED is an explicit `-l` option. The positional arguments are controller IPv4, port, device IPv4, device MAC, and state file. `-n` sends a single inform. After enrollment, use the saved file with the same controller and MAC. Keep separate paths for separate lab identities.
 
-See the [build and lab guide](docs/development.md), [upstream references and licensing](docs/upstream.md), and [r26 release notes](RELEASE-NOTES.md).
+On AirCube AC the profile reports UAP-AC-IW (`U7IW`). The daemon
+uses the configured IPv4 controller endpoint and bounded HTTP inform
+exchanges. It reports system telemetry and can report downstream switch
+ports and learned wired clients. Version 0.2.2 can collect radio survey, BSS and authorized Wi-Fi station
+statistics after authenticated enrollment. The service enables that telemetry
+by default when it is running, with the UCI radio_stats option available to disable it.
+
+The LED path is `/sys/class/leds/leds-spi-byte:white:status`. If explicitly enabled, UniCube uses the kernel brightness and timer controls. The status light is off pending enrollment and solid after the key is stored. Authenticated locate uses the timer trigger with a two-minute ceiling, and the controller's LED-disable setting takes precedence. The base-light node is absent from the stock 25.12.6 AirCube AC device tree. See the recovered patches and verification in the validation notes.

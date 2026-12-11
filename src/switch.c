@@ -31,6 +31,100 @@ bool uc_aircube_ac(void)
     return match;
 }
 
+/* Bound the accepted protocol subset to the verified Port 2 trial. */
+enum uc_port2_vlan99 uc_port2_vlan99_request(const char *config)
+{
+    enum { SLOTS = 32 };
+    unsigned vids[SLOTS + 1] = {0};
+    bool defaults_seen[SLOTS + 1] = {0}, row_status_seen[SLOTS + 1] = {0};
+    bool switch_status_seen = false;
+    enum { NONE, TAGGED, UNTAGGED, EXCLUDE } mode[SLOTS + 1] = {0};
+    bool enabled = false, status_seen = false, override = false, pvid_seen = false;
+    if (!config)
+        return UC_PORT2_VLAN_INVALID;
+
+    while (*config) {
+        const size_t len = strcspn(config, "\n");
+        if (!strncmp(config, "switch.", 7)) {
+            char row[128], word[16];
+            unsigned slot, port, vid;
+            int end = -1;
+
+            if (len >= sizeof(row))
+                return UC_PORT2_VLAN_INVALID;
+            memcpy(row, config, len);
+            row[len] = 0;
+            if (!strncmp(row, "switch.vlan.status=", 19)) {
+                if (status_seen || (strcmp(row + 19, "enabled") && strcmp(row + 19, "disabled")))
+                    return UC_PORT2_VLAN_INVALID;
+                status_seen = true;
+                enabled = !strcmp(row + 19, "enabled");
+            } else if (!strncmp(row, "switch.status=", 14)) {
+                if (switch_status_seen || (strcmp(row + 14, "enabled") && strcmp(row + 14, "disabled")))
+                    return UC_PORT2_VLAN_INVALID;
+                switch_status_seen = true;
+            } else if (sscanf(row, "switch.vlan.%4u.mode=%15[a-z]%n", &slot, word, &end) == 2 &&
+                       end == (int)len) {
+                if (!slot || slot > SLOTS || defaults_seen[slot] ||
+                    (strcmp(word, "tagged") && strcmp(word, "untagged")))
+                    return UC_PORT2_VLAN_INVALID;
+                defaults_seen[slot] = true;
+            } else if (sscanf(row, "switch.vlan.%4u.status=%15[a-z]%n", &slot, word, &end) == 2 &&
+                       end == (int)len) {
+                if (!slot || slot > SLOTS || row_status_seen[slot] || strcmp(word, "enabled"))
+                    return UC_PORT2_VLAN_INVALID;
+                row_status_seen[slot] = true;
+            } else if (sscanf(row, "switch.vlan.%4u.id=%4u%n", &slot, &vid, &end) == 2 &&
+                       end == (int)len) {
+                if (!slot || slot > SLOTS || !vid || vid > 4094 || vids[slot])
+                    return UC_PORT2_VLAN_INVALID;
+                for (unsigned other = 1; other <= SLOTS; other++)
+                    if (vids[other] == vid)
+                        return UC_PORT2_VLAN_INVALID;
+                vids[slot] = vid;
+            } else if (sscanf(row, "switch.vlan.%4u.port.%4u.mode=%15[a-z]%n",
+                              &slot, &port, word, &end) == 3 && end == (int)len) {
+                if (port != 2 || !slot || slot > SLOTS || mode[slot])
+                    return UC_PORT2_VLAN_INVALID;
+                if (!strcmp(word, "tagged"))
+                    mode[slot] = TAGGED;
+                else if (!strcmp(word, "untagged"))
+                    mode[slot] = UNTAGGED;
+                else if (!strcmp(word, "exclude"))
+                    mode[slot] = EXCLUDE;
+                else
+                    return UC_PORT2_VLAN_INVALID;
+                override = true;
+            } else if (sscanf(row, "switch.port.%4u.pvid=%4u%n", &port, &vid, &end) == 2 &&
+                       end == (int)len) {
+                if (port != 2 || vid != 1 || pvid_seen)
+                    return UC_PORT2_VLAN_INVALID;
+                pvid_seen = true;
+            } else if ((!strncmp(row, "switch.vlan.", 12)) ||
+                       (!strncmp(row, "switch.port.", 12) && strstr(row, ".pvid"))) {
+                return UC_PORT2_VLAN_INVALID;
+            }
+        }
+        config += len + (config[len] == '\n');
+    }
+
+    if (!override)
+        return pvid_seen ? UC_PORT2_VLAN_INVALID : UC_PORT2_VLAN_DEFAULT;
+    if (!enabled)
+        return UC_PORT2_VLAN_INVALID;
+
+    bool native = false, tagged = false;
+    for (unsigned slot = 1; slot <= SLOTS; slot++) {
+        if (vids[slot] == 1 && mode[slot] == UNTAGGED)
+            native = true;
+        else if (vids[slot] == 99 && mode[slot] == TAGGED)
+            tagged = true;
+        else if ((vids[slot] && mode[slot] != EXCLUDE) || (!vids[slot] && mode[slot]))
+            return UC_PORT2_VLAN_INVALID;
+    }
+    return native && tagged ? UC_PORT2_VLAN_TAGGED : UC_PORT2_VLAN_INVALID;
+}
+
 static void read_link(struct switch_port *port)
 {
     FILE *pipe = popen(port->command, "r");

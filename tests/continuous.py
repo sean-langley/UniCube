@@ -10,6 +10,7 @@ import threading
 from interop import KEY, pack, unpack
 
 VERSION = "0123456789abcdef"
+REJECTED_VERSION = "fedcba9876543210"
 SSID = "UniCube-Test"
 PASSWORD = "synthetic-wlan-password"
 CONFIG = f"""wireless.1.ssid={SSID}
@@ -63,13 +64,15 @@ IFS= read -r key
                 versions.append(body["cfgversion"])
                 if not scoped:
                     answer = {"_type": "setparam", "mgmt_cfg": f"cfgversion={VERSION}\n"}
-                elif len(versions) == 1:
+                elif len(versions) in (1, 3):
+                    rejected = len(versions) == 3
+                    if rejected:
+                        ready.unlink()
                     answer = {"_type": "setparam", "system_cfg": CONFIG,
-                              "cfgversion": VERSION, "mgmt_cfg": "led_enabled=true\n"}
+                              "cfgversion": REJECTED_VERSION if rejected else VERSION,
+                              "mgmt_cfg": "led_enabled=true\n"}
                 else:
                     answer = {"_type": "noop", "interval": 5}
-                if len(versions) == 3:
-                    ready.unlink()
                 reply = pack(answer, KEY, True)
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(reply)))
@@ -91,17 +94,18 @@ IFS= read -r key
                          "02:00:00:00:01:23", str(state)])
             proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             try:
-                assert observed.wait(18), versions
-                assert versions == (["0", VERSION, VERSION, "0"] if scoped else ["0", "0"]), versions
+                completed = observed.wait(55)
             finally:
                 proc.terminate()
                 _, stderr = proc.communicate(timeout=5)
                 server.shutdown()
                 worker.join()
+        assert completed, (versions, stderr)
+        assert versions == (["0", VERSION, VERSION, "0"] if scoped else ["0", "0"]), versions
         if scoped:
             assert "withdrew the WLAN version" in stderr
             assert PASSWORD not in stderr
-            print("Verified repeated acknowledgment and withdrawal after the BSS health check failed")
+            print("Verified repeated acknowledgment and withdrawal without acknowledging the failed replacement")
         else:
             print("Verified management-only replies do not acknowledge a configuration version")
 

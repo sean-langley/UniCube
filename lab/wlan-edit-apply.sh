@@ -1,0 +1,642 @@
+#!/bin/sh
+# Apply an already validated set of changes to existing production BSSes.
+set -eu
+umask 077
+root=/etc/unicube/wireless-cutover
+lib=/usr/libexec/unicube-lab
+attest=$lib/attest-five-wlans.sh
+verify_radio_rates() {
+    awk -F= -v data="$data_rate" -v beacon="$beacon_rate" -v mgmt="$management_rate" -v cck="$cck" -v pureg="$pureg" '
+        function minimum(list, rates, i, rate, smallest) {
+            split(list, rates, /[[:space:]]+/)
+            for (i in rates) {
+                rate=rates[i]+0
+                if (rate && (!smallest || rate<smallest)) smallest=rate
+            }
+            return smallest*100
+        }
+        function mismatch(field, requested, current) {
+            printf "%s (requested %d kbps, configured %d kbps)\n", field, requested, current
+            exit 1
+        }
+        /^bss=/ {exit}
+        $1=="hw_mode" {mode=$2}
+        $1=="supported_rates" {
+            has_supported=1
+            supported=minimum($2)
+            split($2,rates," ")
+            for (i in rates) if (rates[i]==10 || rates[i]==20 || rates[i]==55 || rates[i]==110) legacy=1
+        }
+        $1=="basic_rates" {has_basic=1; basic=minimum($2)}
+        $1=="beacon_rate" {explicit_beacon=1; advertised=$2 ~ /^[0-9]+$/ ? $2*100 : 0}
+        END {
+            # hostapd uses 6, 12 and 24 Mbps as the 802.11a basic rates.
+            if (mode=="a") {
+                if (!has_supported) supported=6000
+                if (!has_basic) basic=6000
+            }
+            effective_beacon=explicit_beacon ? advertised : basic
+            if (data && data!=supported) mismatch("minrate_data", data, supported)
+            if (beacon && beacon!=effective_beacon) mismatch("beacon_rate", beacon, effective_beacon)
+            if (mgmt && mgmt!=basic) mismatch("mgmt_rate", mgmt, basic)
+            # UniFi can repeat the OFDM-only flag on the 5 GHz half.
+            if (pureg && (!supported || legacy)) {print "pureg"; exit 1}
+            if (cck && !legacy) {print "minrate_cck_rates.status"; exit 1}
+        }
+    ' "$radio_config"
+}
+
+if [ "${1:-}" = check-rates ]; then
+    [ "$#" -eq 7 ]
+    case "$2" in 5g) radio_config=/var/run/hostapd-phy0.conf ;; 2g) radio_config=/var/run/hostapd-phy1.conf ;; *) exit 2 ;; esac
+    data_rate=$3 beacon_rate=$4 management_rate=$5 cck=$6 pureg=$7
+    verify_radio_rates
+    exit
+fi
+exec 9>>/tmp/unicube-management.lock
+flock -x 9
+"$attest" --attest-wlans
+[ -z "$(uci changes wireless)" ]
+command -v hostapd_cli >/dev/null
+operation=${1:-edit}
+snapshot=${2:-}
+case "$snapshot" in
+    '') ;;
+    /etc/unicube/wlan-edit-config.??????) [ -f "$snapshot" ] && [ ! -L "$snapshot" ] ;;
+    *) exit 2 ;;
+esac
+case "$operation" in edit|create|remove) ;; *) exit 2 ;; esac
+work=$(mktemp -d /tmp/unicube-wlan-edit.XXXXXX)
+cp -p /etc/config/wireless "$work/wireless"
+cp -p "$root/interfaces" "$work/interfaces"
+cp -p "$work/interfaces" "$work/expected"
+: >"$work/live"
+: >"$work/radios"
+dirty=0
+
+mode_values() {
+    case "$1" in
+        psk)
+            encryption=psk2+ccmp
+            case "${2:-0}" in
+                0) akm='^WPA-PSK$' ;;
+                1) akm='^WPA-PSK WPA-PSK-SHA256$' ;;
+                2) akm='^WPA-PSK-SHA256$' ;;
+                *) return 1 ;;
+            esac
+            ;;
+        mixed) encryption=sae-mixed+ccmp; akm='^WPA-PSK( WPA-PSK-SHA256)? SAE$' ;;
+        sae) encryption=sae+ccmp; akm='^SAE$' ;;
+        eap3) encryption=wpa3; akm='^WPA-EAP-SHA256$' ;;
+        eap-mixed) encryption=wpa3-mixed; akm='^(WPA-EAP-SHA256 WPA-EAP|WPA-EAP WPA-EAP-SHA256)$' ;;
+        eap)
+            encryption=wpa2+ccmp
+            case "$2" in
+                0) akm='^WPA-EAP$' ;;
+                1) akm='^WPA-EAP WPA-EAP-SHA256$' ;;
+                2) akm='^WPA-EAP WPA-EAP-SHA256$' ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+live() {
+    iw dev | awk '/Interface/{i=$2} /^[[:space:]]*ssid / && i ~ /^phy[01]-ap/ {print i, substr($0,index($0,"ssid ")+5)}' |
+        sort | cmp -s "$1" - || { live_failure=inventory; return 1; }
+    sha256sum -c "$root/protected.sha" >/dev/null || { live_failure=protected_settings; return 1; }
+    while read -r iface ssid; do
+        [ -L "/sys/class/net/br-lan/brif/$iface" ] || { live_failure="bridge membership on $iface"; return 1; }
+        ubus -t 2 call "hostapd.$iface" get_status |
+            jsonfilter -e '@.status' 2>/dev/null | grep -qx ENABLED || { live_failure="hostapd status on $iface"; return 1; }
+    done <"$1"
+    while IFS='|' read -r iface mode pmf; do
+        mode_values "$mode" "$pmf" || return 1
+        [ -L "/sys/class/net/br-lan/brif/$iface" ] || { live_failure="bridge membership on $iface"; return 1; }
+        hostapd_cli -i "$iface" get_config |
+            sed -n 's/^key_mgmt=//p' | grep -Eq "$akm" || { live_failure="authentication on $iface"; return 1; }
+        awk -F= -v iface="$iface" -v pmf="$pmf" '
+            $1=="interface" || $1=="bss" {selected=$2==iface; found+=selected}
+            selected && $1=="ieee80211w" {actual=$2}
+            END {exit !(found==1 && actual+0==pmf)}' "/var/run/hostapd-${iface%-ap*}.conf" || { live_failure="PMF on $iface"; return 1; }
+    done <"$2"
+}
+
+wait_live() {
+    for n in $(seq 1 25); do
+        if live "$@"; then return 0; fi
+        sleep 1
+    done
+    printf 'UniCube WLAN transaction timed out: %s\n' "${live_failure:-unknown live check}" >&2
+    return 1
+}
+
+pilot=/tmp/unicube-options-pilot/pilot/second.conf
+pilot_active=0
+[ ! -L /sys/class/net/br-lan/brif/uc-test1 ] || pilot_active=1
+restart() {
+    while read -r radio; do
+        wifi down "$radio" || return 1
+        for n in $(seq 1 25); do
+            if ! iw dev | grep -Eq "Interface phy${radio#radio}-ap[0-9]+\$"; then
+                break
+            fi
+            sleep 1
+        done
+        ! iw dev | grep -Eq "Interface phy${radio#radio}-ap[0-9]+\$" || return 1
+        wifi up "$radio" || return 1
+        for n in $(seq 1 25); do
+            if ubus -t 2 call "hostapd.phy${radio#radio}-ap0" get_status 2>/dev/null |
+                jsonfilter -e '@.status' 2>/dev/null | grep -qx ENABLED; then
+                break
+            fi
+            sleep 1
+        done
+    done <"$work/radios"
+}
+restore_pilot() {
+    [ "$pilot_active" = 1 ] || return 0
+    if [ ! -L /sys/class/net/br-lan/brif/uc-test1 ]; then
+        ubus -t 5 call hostapd config_add "{\"iface\":\"phy1\",\"config\":\"$pilot\"}" >/dev/null || return 1
+    fi
+    [ -L /sys/class/net/br-lan/brif/uc-test1 ]
+}
+replay_existing_locks() {
+    ledger=/etc/unicube/client-locks
+    [ -e "$ledger" ] || return 0
+    [ -f "$ledger" ] && [ ! -L "$ledger" ] || return 1
+    while read -r locked_iface action mac extra; do
+        [ -z "$extra" ] || return 1
+        case "$locked_iface:$action" in phy[01]-ap[0-9]:add|phy[01]-ap[0-9]:remove) ;; *) return 1 ;; esac
+        if grep -Fxq "radio$(printf '%s' "$locked_iface" | cut -c4)" "$work/radios"; then
+            UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$locked_iface" "$action" "$mac" ||
+                return 1
+        fi
+    done <"$ledger"
+}
+apply_isolation() {
+    "$lib/wlan-isolation-rules.sh" restore "$1"
+}
+
+verify_isolation() {
+    awk -F= -v iface="$1" -v expected="$2" '
+        $1=="interface" || $1=="bss" {selected=$2==iface; found+=selected}
+        selected && $1=="ap_isolate" {actual=$2}
+        END {exit !(found==1 && actual+0==expected)}
+    ' "/var/run/hostapd-${1%-ap*}.conf"
+}
+
+apply_steering() {
+    "$lib/wlan-steering.sh" restore "$1"
+}
+
+rollback() {
+    uci -q revert wireless || :
+    cp -p "$work/wireless" /etc/config/wireless &&
+    cp -p "$work/wireless" "$root/candidate/wireless" &&
+    cp -p "$work/interfaces" "$root/interfaces" &&
+    restart && wait_live "$work/interfaces" "$work/old-live" &&
+    apply_isolation "$work/interfaces" &&
+    apply_steering "$work/interfaces" &&
+    replay_existing_locks && restore_pilot && "$attest" --attest-wlans &&
+    radius_phase=old verify_edited_radius
+}
+stage=preflight
+finish() {
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'UniCube WLAN %s failed during %s (exit %s)\n' "$operation" "$stage" "$rc" >&2
+    fi
+    if [ "$dirty" = 1 ]; then
+        rollback || logger -t unicube "WLAN edit rollback failed"
+    fi
+    rm -rf "$work"
+    exit "$rc"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+: >"$work/old-live"
+: >"$work/changes"
+
+stage_radius_group() {
+    local kind=$1 count address port secret quoted n field
+    IFS= read -r count
+    case "$kind:$count" in auth:[1-4]|acct:[0-4]) ;; *) return 1 ;; esac
+    if [ "${2:-}" = replace ]; then
+        for field in addr port shared_secret; do
+            if uci -q get "wireless.$section.${kind}_server_$field" >/dev/null; then
+                printf 'delete wireless.%s.%s_server_%s\n' "$section" "$kind" "$field"
+            fi
+        done
+    fi
+    [ "$count" != 0 ] || return 0
+    IFS= read -r port
+    IFS= read -r secret
+    case "$port" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#port}" -le 5 ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+    case "$secret" in ''|*[![:print:]]*) return 1 ;; esac
+    [ "${#secret}" -le 64 ] || return 1
+    quoted=$(printf '%s' "$secret" | sed "s/'/'\\\\''/g")
+    printf "set wireless.%s.%s_server_port='%s'\n" "$section" "$kind" "$port"
+    printf "set wireless.%s.%s_server_shared_secret='%s'\n" "$section" "$kind" "$quoted"
+    for n in $(seq 1 "$count"); do
+        IFS= read -r address
+        case "$address" in ''|*[!0-9a-fA-F:.]*) return 1 ;; esac
+        printf "add_list wireless.%s.%s_server_addr='%s'\n" "$section" "$kind" "$address"
+        printf '%s_server_addr=%s\n%s_server_port=%s\n%s_server_shared_secret=%s\n' \
+            "$kind" "$address" "$kind" "$port" "$kind" "$secret" >>"$work/radius.$iface"
+    done
+}
+
+verify_enterprise_config() {
+    awk -F= -v iface="$1" -v include_okc="${3:-0}" '
+        $1=="interface" || $1=="bss" { selected=($2==iface); found+=selected }
+        selected && $0=="ieee8021x=1" { eap++ }
+        selected && $1 ~ /^(wpa_passphrase|wpa_psk|wpa_psk_file|wpa_psk_radius|sae_password|sae_password_file)$/ { personal++ }
+        selected && $1=="okc" { cache=$2 }
+        selected && $1 ~ /^(auth|acct)_server_(addr|port|shared_secret)$/ { records=records $0 "\n" }
+        END {
+            if (found!=1 || eap!=1 || personal) exit 1
+            if (include_okc) printf "okc=%d\n", cache
+            printf "%s", records
+        }
+    ' "$2"
+}
+
+verify_edited_radius() {
+    [ "$operation" = edit ] || return 0
+    for expected in "$work"/radius.phy*-ap*; do
+        [ -f "$expected" ] || continue
+        iface=${expected##*.}
+        live_failure="RADIUS settings on $iface"
+        verify_enterprise_config "$iface" "${1:-/var/run}/hostapd-${iface%-ap*}.conf" 1 \
+            >"$work/radius.actual" || return 1
+        if [ "${radius_phase:-next}" = old ] && [ -f "$work/old-radius.$iface" ]; then
+            expected=$work/old-radius.$iface
+        fi
+        cmp -s "$expected" "$work/radius.actual" || return 1
+    done
+}
+
+stage_creation() {
+    # The caller passes the credential on stdin, never as a process argument.
+    IFS='|' read -r band section ssid mode pmf rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg deny_count isolation_id
+    case "$isolation_id" in *[!0-9a-fA-F]*) exit 2 ;; esac
+    [ "${#isolation_id}" -le 24 ]
+    case "$deny_count" in [0-9]|[12][0-9]|3[012]) ;; *) exit 2 ;; esac
+    case "$cck:$pureg" in 0:[01]|1:0) ;; *) exit 2 ;; esac
+    if [ "$transition" = 1 ] && ! grep -aq bss_transition /usr/sbin/wpad; then
+        printf '%s\n' 'UniCube WLAN creation requires a hostapd build with BSS Transition support' >&2
+        exit 1
+    fi
+    case "$rrm:$transition:$hidden:$uapsd:$eapol" in [01]:[01]:[01]:[01]:[12]) ;; *) exit 2 ;; esac
+    case "$dtim" in [1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;; *) exit 2 ;; esac
+    case "$rekey" in ""|*[!0-9]*) exit 2 ;; esac
+    if [ "$rekey" -gt 86400 ]; then
+        printf 'UniCube WLAN creation: group rekey interval out of range on %s\n' "$band" >&2
+        exit 1
+    fi
+    IFS= read -r key
+    case "$band" in 2g|5g) ;; *) exit 2 ;; esac
+    case "$section" in uc_*) ;; *) exit 2 ;; esac
+    case "$section$ssid" in *[!a-zA-Z0-9_\ -]*) exit 2 ;; esac
+    case "$section" in *[!a-zA-Z0-9_]*) exit 2 ;; esac
+    case "$mode:$pmf" in psk:[012]|mixed:1|sae:2|eap:[012]|eap3:2|eap-mixed:1) ;; *) exit 2 ;; esac
+    LC_ALL=C; export LC_ALL
+    case "$key" in *[![:print:]]*) exit 2 ;; esac
+    quoted_key=$(printf "%s" "$key" | sed "s/'/'\\\\''/g")
+    if [ "${mode#eap}" != "$mode" ]; then
+        [ -z "$key" ]
+        grep -aq auth_server_addr /usr/sbin/wpad
+    else
+        [ "${#key}" -ge 8 ] && [ "${#key}" -le 63 ]
+    fi
+    [ "${#ssid}" -ge 1 ] && [ "${#ssid}" -le 32 ]
+    if [ "$(wc -l <"$work/expected")" -ge 8 ]; then
+        printf 'UniCube WLAN creation: native interface limit reached\n' >&2
+        exit 1
+    fi
+    if uci -q get "wireless.$section" >/dev/null; then
+        printf 'UniCube WLAN creation: section already exists on %s\n' "$band" >&2
+        exit 2
+    fi
+    if grep -Fxq "$section" "$work/sections"; then return 1; fi
+    printf '%s\n' "$section" >>"$work/sections"
+    radio=''
+    for device in radio0 radio1; do
+        [ "$(uci -q get "wireless.$device.band")" != "$band" ] || radio=$device
+    done
+    [ -n "$radio" ]
+    # A per-WLAN disabled country beacon requires a radio without 802.11d.
+    radio_config="/var/run/hostapd-phy${radio#radio}.conf"
+    if ! grep -Fxq "driver=nl80211" "$radio_config" ||
+        grep -q '^ieee80211d=1$' "$radio_config"; then
+        printf 'UniCube WLAN creation: driver or country beacon mismatch on %s\n' "$band" >&2
+        exit 1
+    fi
+    if ! mismatch=$(verify_radio_rates); then
+        printf 'UniCube WLAN creation radio rate mismatch on %s: %s\n' "$band" "$mismatch" >&2
+        exit 1
+    fi
+    phy="phy${radio#radio}-ap"
+    if awk -v phy="$phy" -v ssid="$ssid" '
+        index($1,phy)==1 && substr($0,length($1)+2)==ssid {found=1}
+        END {exit !found}' "$work/expected"; then
+        printf 'UniCube WLAN creation: SSID already exists on %s\n' "$band" >&2
+        exit 2
+    fi
+    iface="$phy$(awk -v phy="$phy" 'index($1,phy)==1 {n++} END {print n+0}' "$work/expected")"
+    case "$iface" in phy[01]-ap[0-7]) ;; *) exit 2 ;; esac
+    if grep -q "^$iface " "$work/expected"; then
+        printf 'UniCube WLAN creation: interface slot already in use on %s\n' "$band" >&2
+        exit 2
+    fi
+    deny_file="$work/deny.$iface"
+    : >"$deny_file"
+    for entry in $(seq 1 "$deny_count"); do
+        IFS= read -r mac
+        if [ "$mac" = 00:00:00:00:00:00 ] ||
+            ! printf '%s\n' "$mac" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'; then
+            printf 'UniCube WLAN creation: invalid ACL entry %s on %s\n' "$entry" "$band" >&2
+            exit 1
+        fi
+        printf '%s\n' "$mac" >>"$deny_file"
+        [ "$(wc -l <"$deny_file")" -le 32 ]
+    done
+    printf '%s\n' "$radio" >>"$work/radios"
+    printf '%s %s\n' "$iface" "$ssid" >>"$work/expected"
+    sort "$work/expected" >"$work/sorted"
+    mv "$work/sorted" "$work/expected"
+    printf '%s|%s|%s\n' "$iface" "$mode" "$pmf" >>"$work/live"
+    mode_values "$mode" "$pmf"
+    {
+        printf 'set wireless.%s=wifi-iface\n' "$section"
+        printf "set wireless.%s.device='%s'\n" "$section" "$radio"
+        printf "set wireless.%s.mode='ap'\n" "$section"
+        printf "set wireless.%s.network='lan'\n" "$section"
+        printf "set wireless.%s.ssid='%s'\n" "$section" "$ssid"
+        printf "set wireless.%s.encryption='%s'\n" "$section" "$encryption"
+        printf "set wireless.%s.ieee80211w='%s'\n" "$section" "$pmf"
+        if [ -n "$isolation_id" ]; then
+            printf "set wireless.%s.isolate='1'\n" "$section"
+            printf "set wireless.%s.unicube_isolation='%s'\n" "$section" "$isolation_id"
+        fi
+        printf "set wireless.%s.ieee80211k='%s'\n" "$section" "$rrm"
+        if [ "$transition" = 1 ]; then
+            printf "set wireless.%s.bss_transition='1'\n" "$section"
+        fi
+        printf "set wireless.%s.hidden='%s'\n" "$section" "$hidden"
+        printf "set wireless.%s.uapsd_advertisement_enabled='%s'\n" "$section" "$uapsd"
+        printf "set wireless.%s.dtim_period='%s'\n" "$section" "$dtim"
+        printf "set wireless.%s.eapol_version='%s'\n" "$section" "$eapol"
+        printf "set wireless.%s.wpa_group_rekey='%s'\n" "$section" "$rekey"
+        if [ "${mode#eap}" != "$mode" ]; then
+            IFS= read -r okc
+            case "$okc" in 0|1) ;; *) exit 2 ;; esac
+            printf "set wireless.%s.okc='%s'\n" "$section" "$okc"
+            printf 'okc=%s\n' "$okc" >"$work/radius.$iface"
+            stage_radius_group auth
+            stage_radius_group acct
+        else
+            printf "set wireless.%s.key='%s'\n" "$section" "$quoted_key"
+        fi
+        printf "set wireless.%s.macfilter='deny'\n" "$section"
+        while IFS= read -r mac; do
+            printf "add_list wireless.%s.maclist='%s'\n" "$section" "$mac"
+        done <"$deny_file"
+    } >>"$work/create.batch"
+    printf '%s\n' "$iface|$rrm|$transition|$hidden|$uapsd|$dtim|$eapol|$rekey|$data_rate|$beacon_rate|$management_rate|$cck|$pureg" >>"$work/created"
+    unset key quoted_key
+}
+
+if [ "$operation" = create ]; then
+    IFS= read -r create_count
+    case "$create_count" in [1-8]) ;; *) exit 2 ;; esac
+    : >"$work/created"
+    : >"$work/sections"
+    : >"$work/create.batch"
+    for item in $(seq 1 "$create_count"); do
+        stage="creation preflight for BSS $item of $create_count"
+        stage_creation
+    done
+    if IFS= read -r unexpected; then exit 2; fi
+    sort -u "$work/radios" >"$work/sorted"
+    mv "$work/sorted" "$work/radios"
+    stage=staging
+    dirty=1
+    uci batch <"$work/create.batch" >/dev/null
+elif [ "$operation" = remove ]; then
+    : >"$work/remove.batch"
+    while IFS='|' read -r band section ssid; do
+        case "$section" in uc_*_[25]) ;; *) exit 2 ;; esac
+        case "$section" in *[!a-zA-Z0-9_]*) exit 2 ;; esac
+        case "$band:$section" in 2g:*_2) radio=radio1 ;; 5g:*_5) radio=radio0 ;; *) exit 2 ;; esac
+        [ "$(uci -q get "wireless.$radio.band")" = "$band" ]
+        [ "$(uci -q get "wireless.$section")" = wifi-iface ]
+        [ "$(uci -q get "wireless.$section.device")" = "$radio" ]
+        [ "$(uci -q get "wireless.$section.network")" = lan ]
+        [ "$(uci -q get "wireless.$section.ssid")" = "$ssid" ]
+        iface=$(awk -v phy="phy${radio#radio}-ap" -v ssid="$ssid" '
+            index($1,phy)==1 && substr($0,length($1)+2)==ssid {print $1}' "$work/expected")
+        case "$iface" in phy[01]-ap[0-7]) ;; *) exit 2 ;; esac
+        if [ -f /etc/unicube/client-locks ] &&
+            grep -q "^$iface " /etc/unicube/client-locks; then
+            exit 1
+        fi
+        awk -v iface="$iface" '$1!=iface' "$work/expected" >"$work/new"
+        mv "$work/new" "$work/expected"
+        printf 'delete wireless.%s\n' "$section" >>"$work/remove.batch"
+        printf '%s\n' "$radio" >>"$work/radios"
+    done
+    [ -s "$work/remove.batch" ] && [ -s "$work/expected" ]
+    sort -u "$work/radios" >"$work/sorted"
+    mv "$work/sorted" "$work/radios"
+    # OpenWrt assigns BSS indices in section order. A surviving BSS
+    # after a removed slot would inherit a different ACL ledger index.
+    while read -r radio; do
+        phy="phy${radio#radio}-ap"
+        awk -v phy="$phy" '
+            index($1,phy)==1 {if (FNR==NR) old++; else if ($1!=phy kept++) bad=1}
+            END {exit (bad || !kept || kept>=old)}
+        ' "$work/interfaces" "$work/expected" || exit 2
+    done <"$work/radios"
+    stage=staging
+    dirty=1
+    uci batch <"$work/remove.batch" >/dev/null
+else
+    while IFS='|' read -r band old mode pmf next next_mode next_pmf isolation_id isolation radius_change steering; do
+        stage="edit plan band and PMF"
+        case "$band" in 2g|5g) ;; *) exit 2 ;; esac
+        case "$pmf:$next_pmf" in [012]:[012]) ;; *) exit 2 ;; esac
+        stage="edit isolation record on $band"
+        if [ -n "$isolation_id" ]; then
+            case "$isolation_id:$isolation" in *[!0-9a-fA-F:]*|*:*:*) exit 2 ;; *:[01]) ;; *) exit 2 ;; esac
+            [ "${#isolation_id}" -le 24 ]
+        fi
+        case "$steering:$band" in :2g|:5g|0:2g|1:2g) ;; *) exit 2 ;; esac
+        if [ "$steering" = 1 ] && [ ! -x "$lib/usteerd" ]; then
+            stage="steering daemon availability"
+            exit 1
+        fi
+        stage="edit SSID fields on $band"
+        for ssid in "$old" "$next"; do
+            case "$ssid" in ''|*[!a-zA-Z0-9\ -]*) exit 2 ;; esac
+            [ "${#ssid}" -le 32 ]
+        done
+        stage="edit radio mapping on $band"
+        radio=''
+        for device in radio0 radio1; do
+            [ "$(uci -q get "wireless.$device.band")" != "$band" ] || radio=$device
+        done
+        [ -n "$radio" ]
+        stage="edit UCI section on $band"
+        section=''
+        for item in $(uci -q show wireless | sed -n 's/^wireless\.\([a-zA-Z0-9_]*\)=wifi-iface$/\1/p'); do
+            [ "$(uci -q get "wireless.$item.device")" = "$radio" ] || continue
+            [ "$(uci -q get "wireless.$item.ssid")" = "$old" ] || continue
+            [ -z "$section" ]
+            section=$item
+        done
+        [ -n "$section" ]
+        stage="edit network on $band"
+        [ "$(uci -q get "wireless.$section.network")" = lan ]
+        stage="edit saved encryption on $band"
+        mode_values "$mode" "$pmf"
+        [ "$(uci -q get "wireless.$section.encryption")" = "$encryption" ]
+        stage="edit saved PMF on $band"
+        [ "$(uci -q get "wireless.$section.ieee80211w" || printf 0)" = "$pmf" ]
+        stage="edit live BSS mapping on $band"
+        iface=$(awk -v phy="phy${radio#radio}-ap" -v ssid="$old" '
+            index($1,phy)==1 && substr($0,length($1)+2)==ssid {print $1}' "$work/interfaces")
+        case "$iface" in phy[01]-ap[0-9]) ;; *) exit 2 ;; esac
+        grep -Fq "$iface|" "$work/live" && exit 2
+        stage="edit authentication dependencies on $band"
+        case "$mode:$next_mode" in
+            eap*:eap*)
+                verify_enterprise_config "$iface" "/var/run/hostapd-${iface%-ap*}.conf" 1 \
+                    >"$work/radius.$iface"
+                grep -q '^auth_server_addr=' "$work/radius.$iface"
+                if [ "$radius_change" = 1 ]; then
+                    cp "$work/radius.$iface" "$work/old-radius.$iface"
+                    sed -n '1p' "$work/old-radius.$iface" >"$work/radius.$iface"
+                    {
+                        stage_radius_group auth replace || exit 1
+                        stage_radius_group acct replace || exit 1
+                    } >>"$work/radius-edit.batch"
+                fi
+                ;;
+            eap*:*|*:eap*) exit 2 ;;
+        esac
+        printf '%s|%s|%s\n' "$iface" "$mode" "$pmf" >>"$work/old-live"
+        printf '%s|%s|%s\n' "$iface" "$next_mode" "$next_pmf" >>"$work/live"
+        mode_values "$next_mode" "$next_pmf"
+        printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$section" "$next" "$encryption" "$next_pmf" "$isolation_id" "$isolation" "$iface" "$steering" >>"$work/changes"
+        printf '%s\n' "$radio" >>"$work/radios"
+        awk -v iface="$iface" -v ssid="$next" '$1==iface {$0=iface " " ssid} {print}' "$work/expected" >"$work/new"
+        mv "$work/new" "$work/expected"
+    done
+    [ -s "$work/changes" ]
+    sort -u "$work/radios" >"$work/sorted"
+    mv "$work/sorted" "$work/radios"
+    stage=edit-live-preflight
+    live "$work/interfaces" "$work/old-live" || { stage=${live_failure:-$stage}; exit 1; }
+    stage=staging
+    dirty=1
+    while IFS='|' read -r section next encryption pmf isolation_id isolation iface steering; do
+        uci set "wireless.$section.ssid=$next"
+        uci set "wireless.$section.encryption=$encryption"
+        uci set "wireless.$section.ieee80211w=$pmf"
+        case "$steering" in
+            1) uci set "wireless.$section.unicube_steering=1" ;;
+            0) uci -q delete "wireless.$section.unicube_steering" || : ;;
+        esac
+        if [ -n "$isolation_id" ]; then
+            uci set "wireless.$section.isolate=$isolation"
+            if [ "$isolation" = 1 ]; then
+                uci set "wireless.$section.unicube_isolation=$isolation_id"
+            else
+                uci -q delete "wireless.$section.unicube_isolation" || :
+            fi
+            printf '%s %s\n' "$iface" "$isolation" >>"$work/isolation-edits"
+        fi
+    done <"$work/changes"
+    if [ -f "$work/radius-edit.batch" ]; then uci batch <"$work/radius-edit.batch" >/dev/null; fi
+fi
+stage=radio-reload
+restart
+stage=live-inventory-and-security
+wait_live "$work/expected" "$work/live"
+verify_edited_radius || { stage=${live_failure:-RADIUS verification}; exit 1; }
+if [ "$operation" = create ]; then
+    while IFS='|' read -r iface rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg; do
+        stage="live options on $iface"
+        if [ -f "$work/radius.$iface" ]; then
+            stage="live RADIUS settings on $iface"
+            verify_enterprise_config "$iface" "/var/run/hostapd-${iface%-ap*}.conf" 1 \
+                >"$work/radius.actual"
+            cmp -s "$work/radius.$iface" "$work/radius.actual"
+        fi
+        radio_config="/var/run/hostapd-${iface%-ap*}.conf"
+        deny_reply=$(hostapd_cli -i "$iface" deny_acl SHOW) || exit 1
+        case "$deny_reply" in
+            FAIL*|UNKNOWN*) printf 'UniCube WLAN ACL query failed on %s\n' "$iface" >&2; exit 1 ;;
+        esac
+        printf '%s\n' "$deny_reply" | awk 'length($1)==17 && $1 ~ /^[0-9a-f:]+$/ {print $1}' | sort >"$work/live-deny"
+        if ! sort "$work/deny.$iface" | cmp -s - "$work/live-deny"; then
+            printf 'UniCube WLAN deny list mismatch on %s\n' "$iface" >&2
+            exit 1
+        fi
+        grep -Fxq "driver=nl80211" "$radio_config" && ! grep -q '^ieee80211d=1$' "$radio_config"
+        if ! mismatch=$(verify_radio_rates); then
+            printf 'UniCube WLAN creation radio rate mismatch on %s: %s\n' "$iface" "$mismatch" >&2
+            exit 1
+        fi
+        awk -F= -v iface="$iface" -v rrm="$rrm" -v transition="$transition" -v hidden="$hidden" -v uapsd="$uapsd" -v dtim="$dtim" -v eapol="$eapol" -v rekey="$rekey" '
+            $1=="interface" || $1=="bss" {selected=$2==iface; found+=selected}
+            selected && $1=="rrm_neighbor_report" {neighbor=$2}
+            selected && $1=="rrm_beacon_report" {beacon=$2}
+            selected && $1=="bss_transition" {bt=$2}
+            selected && $1=="ignore_broadcast_ssid" {hide=$2}
+            selected && $1=="uapsd_advertisement_enabled" {apsd=$2}
+            selected && $1=="dtim_period" {dt=$2}
+            selected && $1=="eapol_version" {ev=$2}
+            selected && $1=="wpa_group_rekey" {rk=$2}
+            END {
+                if (found!=1) field="BSS"
+                else if (rk=="" || rk!=rekey) field="wpa_group_rekey"
+                else if (neighbor+0!=rrm) field="rrm_neighbor_report"
+                else if (beacon+0!=rrm) field="rrm_beacon_report"
+                else if (bt+0!=transition) field="bss_transition"
+                else if (hide+0!=hidden) field="ignore_broadcast_ssid"
+                else if (apsd+0!=uapsd) field="uapsd_advertisement_enabled"
+                else if (dt!=dtim) field="dtim_period"
+                else if (ev!=eapol) field="eapol_version"
+                if (field!="") {
+                    printf "UniCube WLAN live verification failed on %s: %s\n", iface, field > "/dev/stderr"
+                    exit 1
+                }
+            }
+        ' "/var/run/hostapd-${iface%-ap*}.conf"
+    done <"$work/created"
+fi
+stage=live-isolation
+if [ -f "$work/isolation-edits" ]; then
+    while read -r iface isolation; do
+        verify_isolation "$iface" "$isolation"
+    done <"$work/isolation-edits"
+fi
+apply_isolation "$work/expected"
+stage=live-steering
+apply_steering "$work/expected"
+stage=client-lock-replay
+replay_existing_locks
+stage=pilot-restore
+restore_pilot
+stage=commit
+uci commit wireless
+cp -p /etc/config/wireless "$root/candidate/wireless"
+cp -p "$work/expected" "$root/interfaces"
+"$attest" --attest-wlans
+[ -z "$snapshot" ] || mv -f "$snapshot" /etc/unicube/wlan-edit-config
+dirty=0

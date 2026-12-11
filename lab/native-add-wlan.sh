@@ -54,7 +54,9 @@ options_match() {
     grep -Fxq "ignore_broadcast_ssid=$hidden" "$config" &&
     grep -Fxq "dtim_period=$dtim" "$config" &&
     grep -Fxq "uapsd_advertisement_enabled=$uapsd" "$config" &&
-    grep -Fxq "ieee80211w=$pmf" "$config"
+    grep -Fxq "ieee80211w=$pmf" "$config" &&
+    { [ "$security" = psk ] || { grep -Fxq "sae_pwe=2" "$config" &&
+          grep -Fxq "anti_clogging_threshold=5" "$config" && grep -Fxq "sae_sync=5" "$config"; }; }
 }
 IFS= read -r ssid
 IFS= read -r key
@@ -181,7 +183,10 @@ CONF
         if [ "$min_rssi" != 0 ]; then printf 'bss_min_assoc_rssi=%s\n' "$min_rssi"; fi
     fi
     printf 'wpa_key_mgmt=%s\n' "$akm"
-    if [ "$security" != psk ]; then printf 'sae_require_mfp=1\n'; fi
+    if [ "$security" != psk ]; then
+        # Match OpenWrt's managed BSSes by allowing both SAE PWE methods.
+        printf 'sae_require_mfp=1\nsae_pwe=2\nanti_clogging_threshold=5\nsae_sync=5\n'
+    fi
     printf 'ssid=%s\n%s=%s\n' "$ssid" "$credential" "$key"
 } > "$config"
 if [ -f "$root/second-bssid" ]; then

@@ -4,8 +4,37 @@
 #include <assert.h>
 #include <string.h>
 
+static void radio_rssi(void)
+{
+    char enabled[] = "other=preserved\nstamgr.status=enabled\nstamgr.interval=1\n"
+                     "stamgr.2.status=true\nstamgr.2.radio=na\n"
+                     "stamgr.2.loadbalance.status=false\nstamgr.2.minrssi.status=true\n"
+                     "stamgr.2.minrssi.rssi=15";
+    char disabled[] = "stamgr.status=disabled\nother=preserved\n";
+    char both[] = "stamgr.status=enabled\nstamgr.interval=1\n"
+                  "stamgr.1.status=true\nstamgr.1.radio=ng\n"
+                  "stamgr.1.loadbalance.status=false\nstamgr.1.minrssi.status=true\n"
+                  "stamgr.1.minrssi.rssi=16\n"
+                  "stamgr.2.status=true\nstamgr.2.radio=na\n"
+                  "stamgr.2.loadbalance.status=false\nstamgr.2.minrssi.status=true\n"
+                  "stamgr.2.minrssi.rssi=15\nother=preserved\n";
+    char unsupported[sizeof(enabled)];
+    memcpy(unsupported, enabled, sizeof(enabled));
+    memcpy(strstr(unsupported, "radio=na"), "radio=ng", strlen("radio=na"));
+    int dbm[2];
+    assert(!uc_config_radio_rssi(unsupported, dbm));
+    assert(strstr(unsupported, "stamgr.status=enabled"));
+    assert(uc_config_radio_rssi(enabled, dbm) && dbm[0] == 0 && dbm[1] == -80);
+    assert(!strcmp(enabled, "other=preserved\n"));
+    assert(uc_config_radio_rssi(disabled, dbm) && dbm[0] == 0 && dbm[1] == 0);
+    assert(!strcmp(disabled, "other=preserved\n"));
+    assert(uc_config_radio_rssi(both, dbm) && dbm[0] == -79 && dbm[1] == -80);
+    assert(!strcmp(both, "other=preserved\n"));
+}
+
 int main(void)
 {
+    radio_rssi();
     const char *const keys[] = {"radio.channel=", "radio.width="};
     const char *base = "radio.channel=36\nradio.width=80\nbridge=br-lan\nrepeat=x\nrepeat=y";
     char values[2][16];

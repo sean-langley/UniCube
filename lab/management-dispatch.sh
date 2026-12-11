@@ -4,12 +4,37 @@ base=/etc/unicube/management
 guard=/usr/libexec/unicube-lab/management-rollback.sh
 attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
 case "${1:-}" in
-    --management-wlan-options|--health-wlan-options)
+    --management-wlan-options|--health-wlan-options|--restore-wlan-options)
         root=/tmp/unicube-options-pilot
         [ -f /etc/unicube/native-pilot/options-input ]
         exec 9>>/tmp/unicube-management.lock
         flock -x 9
         "$attest" --attest-wlans
+        restore_acl=
+        if [ "$1" = --restore-wlan-options ]; then
+            [ ! -e /sys/class/net/uc-test1 ] || exit 1
+            snapshot=/etc/unicube/wlan-edit-config
+            ssid='UniCube Options Pilot'
+            row=$(sed -n "s/^\(aaa\.[0-9]*\)\.ssid=$ssid$/\1/p" "$snapshot")
+            case "$row" in aaa.[1-9]) ;; *) exit 1 ;; esac
+            grep -Fxq "$row.hide_ssid=true" "$snapshot"
+            pmf=$(sed -n "s/^$row\.pmf\.mode=//p" "$snapshot")
+            akm=$(sed -n "s/^$row\.wpa\.key\.1\.mgmt=//p" "$snapshot")
+            case "$akm:$pmf" in
+                WPA-PSK:[012]) mode=psk ;;
+                SAE:1) mode=mixed ;;
+                SAE:2) mode=sae ;;
+                *) exit 1 ;;
+            esac
+            device=$(sed -n "s/^$row\.devname=//p" "$snapshot")
+            case "$device" in ath[0-9]) ;; *) exit 1 ;; esac
+            acl=$(sed -n "s/^\(macacl\.[0-9]*\)\.devname=$device$/\1/p" "$snapshot")
+            case "$acl" in macacl.[1-8]) ;; *) exit 1 ;; esac
+            grep -Fxq "$acl.acl.policy=deny" "$snapshot"
+            grep -Fxq "$acl.acl.status=enabled" "$snapshot"
+            restore_acl=$acl
+            set -- --management-wlan-options 1 2 1 "$pmf" "$mode"
+        fi
         if [ ! -x "$root/native-add-wlan.sh" ] && [ "$1" = --management-wlan-options ]; then
             mkdir -p -m 710 "$root"
             mkdir -p -m 750 "$root/pilot"
@@ -23,22 +48,34 @@ case "${1:-}" in
         security=${6:-psk}
         min_rssi=$(cat /etc/unicube/native-pilot/options-min-rssi 2>/dev/null || printf 0)
         if [ "$1" = --health-wlan-options ]; then
+            case "$5:$security" in 1:auto) security=mixed ;; 2:auto) security=sae ;; 0:auto) security=psk ;; esac
             set -- --check "$2" "$3" "$4" "$5" "$min_rssi"
         else
             set -- --create "$2" "$3" "$4" "$5" "$min_rssi"
         fi
         input=/etc/unicube/native-pilot/options-input
+        if [ -n "$restore_acl" ]; then
+            [ "$(sed -n '1p' "$input")" = "$ssid" ]
+            { sed -n '1,2p' "$input"; sed -n "s/^$restore_acl\.acl\.[0-9][0-9]*\.mac=//p" "$snapshot"; } |
+                "$root/native-add-wlan.sh" "$@" "$security"
+            exit
+        fi
         if [ -n "$requested_ssid" ]; then
             { printf '%s\n' "$requested_ssid"; sed -n '2p' "$input"; } |
                 "$root/native-add-wlan.sh" "$@" "$security"
             exit
         fi
-        exec "$root/native-add-wlan.sh" "$@" <"$input"
+        exec "$root/native-add-wlan.sh" "$@" "$security" <"$input"
         ;;
     --management-radio5|--health-radio5)
         mode=apply
         [ "$1" != --health-radio5 ] || mode=health
-        exec /usr/libexec/unicube-lab/radio5-apply.sh "$mode" "$2" "$3" "$4" "$5" "${6:-}"
+        rssi=${7:-}
+        case "$rssi" in
+            *:*) low=${rssi#*:}; high=${rssi%%:*} ;;
+            *) low=; high=$rssi ;;
+        esac
+        exec /usr/libexec/unicube-lab/radio5-apply.sh "$mode" "$2" "$3" "$4" "$5" "${6:-}" "$high" "$low"
         ;;
     --management-channel1) exec /usr/libexec/unicube-lab/channel6-trial.sh trial 1 ;;
     --management-channel11) exec /usr/libexec/unicube-lab/channel6-trial.sh trial 11 ;;
@@ -55,18 +92,13 @@ case "${1:-}" in
     --management-radio40) exec /usr/libexec/unicube-lab/radio40-trial.sh trial ;;
     --health-radio40) exec /usr/libexec/unicube-lab/radio40-trial.sh health ;;
     --attest-five|--attest-lock-wlans|--attest-wlans) exec "$attest" "$1" ;;
+    --management-port2-tagged|--management-port2-default)
+        [ "$#" = 2 ]
+        case "$2" in *:*) ;; *) exit 2 ;; esac
+        exec /usr/libexec/unicube-lab/vlan99-trial.sh "controller-${1#--management-port2-}" "${2%:*}" "${2#*:}" ;;
     --remove-vlan99)
         /usr/libexec/unicube-lab/vlan99-trial.sh remove
         exec "$attest" --attest-wlans
-        ;;
-    --management-vlan99|--health-vlan99)
-        "$attest" --attest-wlans
-        if [ "$1" = --management-vlan99 ] &&
-           [ ! -d /tmp/unicube-vlan99 ] &&
-           [ -f /tmp/unicube-vlan99-armed ]; then
-            /usr/libexec/unicube-lab/vlan99-trial.sh trial
-        fi
-        exec /usr/libexec/unicube-lab/vlan99-trial.sh health
         ;;
     --management-static-values)
         [ "$#" = 6 ]
@@ -106,9 +138,7 @@ if [ "$(uci -q get network.lan.proto)" = "$mode" ] &&
     if [ "$(uci -q get network.lan.ipaddr)" = "$requested_ip" ] &&
        [ "$(uci -q get network.lan.gateway)" = "$requested_gateway" ] &&
        [ "$(uci -q get network.lan.dns)" = "$requested_dns" ]; then
-        /usr/libexec/unicube-lab/vlan99-trial.sh remove
-        "$attest" --attest-wlans
-        exit
+        exec "$attest" --attest-wlans
     fi
 fi
 if [ "$("$guard" status)" = pending ]; then
