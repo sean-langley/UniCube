@@ -31,17 +31,19 @@ bool uc_aircube_ac(void)
     return match;
 }
 
-/* Parse a single tagged VLAN on Port 2 while preserving native VLAN 1. */
-enum uc_port2_vlan99 uc_port2_tagged_vlan_request(const char *config, unsigned *tagged_vid)
+/* Parse explicit LAN profiles while preserving native management VLAN 1. */
+enum uc_port2_vlan99 uc_port_profiles_request(const char *config, struct uc_port_profiles *profiles)
 {
     enum { SLOTS = 32 };
     unsigned vids[SLOTS + 1] = {0};
     enum { DEFAULT_NONE, DEFAULT_TAGGED, DEFAULT_UNTAGGED } defaults[SLOTS + 1] = {0};
     bool row_status_seen[SLOTS + 1] = {0};
     bool switch_status_seen = false;
-    enum { NONE, TAGGED, UNTAGGED, EXCLUDE } mode[SLOTS + 1] = {0};
-    bool enabled = false, status_seen = false, override = false, pvid_seen = false;
-    *tagged_vid = 0;
+    enum { NONE, TAGGED, UNTAGGED, EXCLUDE } mode[UC_LAN_PORTS][SLOTS + 1] = {{0}};
+    bool enabled = false, status_seen = false;
+    bool override[UC_LAN_PORTS] = {0}, pvid_seen[UC_LAN_PORTS] = {0};
+    struct uc_port_profiles plan = {0};
+    *profiles = plan;
     if (!config)
         return UC_PORT2_VLAN_INVALID;
 
@@ -91,22 +93,22 @@ enum uc_port2_vlan99 uc_port2_tagged_vlan_request(const char *config, unsigned *
                 vids[slot] = vid;
             } else if (sscanf(row, "switch.vlan.%4u.port.%4u.mode=%15[a-z]%n",
                               &slot, &port, word, &end) == 3 && end == (int)len) {
-                if (port != 2 || !slot || slot > SLOTS || mode[slot])
+                if (!port || port > UC_LAN_PORTS || !slot || slot > SLOTS || mode[port - 1][slot])
                     return UC_PORT2_VLAN_INVALID;
                 if (!strcmp(word, "tagged"))
-                    mode[slot] = TAGGED;
+                    mode[port - 1][slot] = TAGGED;
                 else if (!strcmp(word, "untagged"))
-                    mode[slot] = UNTAGGED;
+                    mode[port - 1][slot] = UNTAGGED;
                 else if (!strcmp(word, "exclude"))
-                    mode[slot] = EXCLUDE;
+                    mode[port - 1][slot] = EXCLUDE;
                 else
                     return UC_PORT2_VLAN_INVALID;
-                override = true;
+                override[port - 1] = true;
             } else if (sscanf(row, "switch.port.%4u.pvid=%4u%n", &port, &vid, &end) == 2 &&
                        end == (int)len) {
-                if (port != 2 || vid != 1 || pvid_seen)
+                if (!port || port > UC_LAN_PORTS || vid != 1 || pvid_seen[port - 1])
                     return UC_PORT2_VLAN_INVALID;
-                pvid_seen = true;
+                pvid_seen[port - 1] = true;
             } else if ((!strncmp(row, "switch.vlan.", 12)) ||
                        (!strncmp(row, "switch.port.", 12) && strstr(row, ".pvid"))) {
                 return UC_PORT2_VLAN_INVALID;
@@ -121,25 +123,45 @@ enum uc_port2_vlan99 uc_port2_tagged_vlan_request(const char *config, unsigned *
         if (defaults[slot] && defaults[slot] != (vids[slot] == 1 ? DEFAULT_UNTAGGED : DEFAULT_TAGGED))
             return UC_PORT2_VLAN_INVALID;
     }
-    if (!override)
-        return pvid_seen ? UC_PORT2_VLAN_INVALID : UC_PORT2_VLAN_DEFAULT;
-    if (!enabled)
-        return UC_PORT2_VLAN_INVALID;
-
-    bool native = false;
-    unsigned tagged = 0;
-    for (unsigned slot = 1; slot <= SLOTS; slot++) {
-        if (vids[slot] == 1 && mode[slot] == UNTAGGED)
-            native = true;
-        else if (vids[slot] > 1 && mode[slot] == TAGGED && !tagged)
-            tagged = vids[slot];
-        else if ((vids[slot] && mode[slot] != EXCLUDE) || (!vids[slot] && mode[slot]))
+    for (unsigned port = 0; port < UC_LAN_PORTS; port++) {
+        if (!override[port]) {
+            if (pvid_seen[port])
+                return UC_PORT2_VLAN_INVALID;
+            continue;
+        }
+        if (!enabled)
+            return UC_PORT2_VLAN_INVALID;
+        bool native = false;
+        for (unsigned slot = 1; slot <= SLOTS; slot++) {
+            unsigned vid = vids[slot];
+            if (vid == 1 && mode[port][slot] == UNTAGGED) {
+                native = true;
+            } else if (vid > 1 && mode[port][slot] == TAGGED) {
+                if (plan.count[port] == UC_PORT_PROFILE_TAGS)
+                    return UC_PORT2_VLAN_INVALID;
+                plan.tags[port][plan.count[port]++] = vid;
+            } else if ((vid && mode[port][slot] != EXCLUDE) ||
+                       (!vid && mode[port][slot])) {
+                return UC_PORT2_VLAN_INVALID;
+            }
+        }
+        if (!native || !plan.count[port])
             return UC_PORT2_VLAN_INVALID;
     }
-    if (!native || !tagged)
+    *profiles = plan;
+    return plan.count[0] || plan.count[1] ? UC_PORT2_VLAN_TAGGED : UC_PORT2_VLAN_DEFAULT;
+}
+
+enum uc_port2_vlan99 uc_port2_tagged_vlan_request(const char *config, unsigned *tagged_vid)
+{
+    struct uc_port_profiles profiles;
+    enum uc_port2_vlan99 result = uc_port_profiles_request(config, &profiles);
+    *tagged_vid = 0;
+    if (profiles.count[0] || profiles.count[1] > 1)
         return UC_PORT2_VLAN_INVALID;
-    *tagged_vid = tagged;
-    return UC_PORT2_VLAN_TAGGED;
+    if (result == UC_PORT2_VLAN_TAGGED)
+        *tagged_vid = profiles.tags[1][0];
+    return result;
 }
 
 enum uc_port2_vlan99 uc_port2_vlan99_request(const char *config)

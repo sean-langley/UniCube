@@ -14,3 +14,4 @@
 /etc/unicube/client-lock-pending
 /etc/unicube/wlan-edit-config
 /etc/unicube/controller-ssh-keys
+/etc/unicube/port-profiles

@@ -120,6 +120,17 @@ case "${1:-}" in
     --management-radio40) exec /usr/libexec/unicube-lab/radio40-trial.sh trial ;;
     --health-radio40) exec /usr/libexec/unicube-lab/radio40-trial.sh health ;;
     --attest-five|--attest-lock-wlans|--attest-wlans) exec "$attest" "$1" ;;
+    --management-port-profiles)
+        [ "$#" = 7 ]
+        for pair in "0:$2" "1:$3"; do
+            radio=${pair%:*}; rssi=${pair#*:}
+            [ "$(uci -q get "wireless.radio$radio.rssi_reject_assoc_rssi" || printf 0)" = "$rssi" ]
+            grep -Fxq "rssi_reject_assoc_rssi=$rssi" "/var/run/hostapd-phy$radio.conf"
+        done
+        exec /usr/libexec/unicube-lab/port-profiles.sh apply "$7" ;;
+    --health-port-profiles)
+        /usr/libexec/unicube-lab/port-profiles.sh health
+        exec "$attest" --attest-wlans ;;
     --management-port2-tagged|--management-port2-default)
         [ "$#" = 2 ]
         case "$2" in *:*:*) ;; *) exit 2 ;; esac

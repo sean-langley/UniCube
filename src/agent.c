@@ -240,7 +240,7 @@ static bool scoped_helper_name(const char *helper, const char *method, char valu
         if (values)
             execl(helper, helper, method, values[0], values[1], values[2],
                   values[3], values[4], ssid, (char *)NULL);
-        else if (ssid && !strncmp(method, "--management-port2-", 19))
+        else if (ssid && !strcmp(method, "--management-port-profiles"))
             execl(helper, helper, method, ssid, (char *)NULL);
         else
             execl(helper, helper, method, (char *)NULL);
@@ -840,6 +840,23 @@ static void remove_port_vlan_matrix(char *config)
     *out = 0;
 }
 
+static void format_port_profiles(const struct uc_port_profiles *profiles, char output[82])
+{
+    char *next = output;
+    for (unsigned port = 0; port < UC_LAN_PORTS; port++) {
+        if (port)
+            *next++ = ':';
+        if (!profiles->count[port])
+            *next++ = '-';
+        for (unsigned i = 0; i < profiles->count[port]; i++) {
+            if (i)
+                *next++ = ',';
+            next += sprintf(next, "%u", profiles->tags[port][i]);
+        }
+    }
+    *next = 0;
+}
+
 static bool port_vlan_scope(const char *baseline, const char *incoming, int rssi[2])
 {
     char *saved = read_baseline(WLAN_SNAPSHOT);
@@ -1342,23 +1359,25 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                     }
                     char static_address[5][16], radio_values[5][16] = {{0}};
                     bool radio5 = false, test_wlan = false;
-                    char pilot_ssid[33] = {0};
+                    char pilot_ssid[33] = {0}, port_profile[82];
                     bool dynamic_static = false;
                     bool lock_restore = false;
                     *pilot_passed = before && managed_version(root, mgmt, baseline, version);
                     if (*pilot_passed && !five_ghz && comparison && uc_aircube_ac()) {
-                        unsigned tagged_vid;
-                        enum uc_port2_vlan99 vlan = uc_port2_tagged_vlan_request(comparison, &tagged_vid);
-                        bool active = !access("/tmp/unicube-controller-port2-vlan99", F_OK);
+                        struct uc_port_profiles profiles;
+                        enum uc_port2_vlan99 vlan = uc_port_profiles_request(comparison, &profiles);
+                        bool active = !access("/etc/unicube/port-profiles", F_OK);
                         int rssi[2];
                         if (vlan == UC_PORT2_VLAN_INVALID) {
-                            fputs("UniCube Port 2 VLAN matrix rejected\n", stderr);
+                            fputs("UniCube LAN port VLAN matrix rejected\n", stderr);
                             *pilot_passed = false;
-                        } else if ((active || strstr(comparison, "switch.vlan.status=enabled")) &&
-                                 port_vlan_scope(baseline, comparison, rssi)) {
-                            snprintf(pilot_ssid, sizeof(pilot_ssid), "%d:%d:%u", rssi[1], rssi[0], tagged_vid);
-                            second = vlan == UC_PORT2_VLAN_TAGGED ?
-                                "--management-port2-tagged" : "--management-port2-default";
+                        } else if ((active || vlan == UC_PORT2_VLAN_TAGGED ||
+                                    strstr(comparison, "switch.vlan.status=enabled\n")) &&
+                                   port_vlan_scope(baseline, comparison, rssi)) {
+                            format_port_profiles(&profiles, port_profile);
+                            snprintf(radio_values[0], sizeof(radio_values[0]), "%d", rssi[1]);
+                            snprintf(radio_values[1], sizeof(radio_values[1]), "%d", rssi[0]);
+                            second = "--management-port-profiles";
                         } else if (active || vlan == UC_PORT2_VLAN_TAGGED)
                             *pilot_passed = false;
                     }
@@ -1516,12 +1535,13 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                     bool five = second && (!strcmp(second, "--attest-lock-wlans") ||
                                            !strncmp(second, "--management-", 13));
                     if (five) {
+                        bool ports = !strcmp(second, "--management-port-profiles");
                         name = "";
                         *pilot_passed = scoped_helper_name(helper,
                             dynamic_static ? "--management-static-values" :
                             !strcmp(second, "--management-remove-vlan99") ? "--remove-vlan99" : second,
-                            dynamic_static ? static_address : (radio5 || test_wlan) ? radio_values : NULL,
-                            (test_wlan || *pilot_ssid) ? pilot_ssid : NULL);
+                            dynamic_static ? static_address : (radio5 || test_wlan || ports) ? radio_values : NULL,
+                            ports ? port_profile : (test_wlan || *pilot_ssid) ? pilot_ssid : NULL);
                     } else if (second) {
                         if (rename_to)
                             name = rename_to;
@@ -1539,8 +1559,8 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                     } else {
                         *pilot_passed = false;
                     }
-                    if (second && !strncmp(second, "--management-port2-", 19))
-                        fprintf(stderr, "UniCube Port 2 switch transaction %s\n",
+                    if (second && !strcmp(second, "--management-port-profiles"))
+                        fprintf(stderr, "UniCube LAN port switch transaction %s\n",
                                 *pilot_passed ? "verified" : "failed");
                     if (*pilot_passed) {
                         s->managed_second = second;
@@ -1835,7 +1855,8 @@ int main(int argc, char **argv)
         if ((*s.managed_name || s.managed_second) &&
             !((!strcmp(health_method, "--attest-lock-wlans") ||
                !strncmp(health_method, "--management-", 13)) ? scoped_helper_name(helper, !strcmp(health_method, "--management-radio5") ?
-                                             "--health-radio5" : !strcmp(health_method, "--management-wlan-options") ?
+                                             "--health-radio5" : !strcmp(health_method, "--management-port-profiles") ?
+                                             "--health-port-profiles" : !strcmp(health_method, "--management-wlan-options") ?
                                              "--health-wlan-options" : !strcmp(health_method, "--management-radio40") ?
                                              "--health-radio40" : !strcmp(health_method, "--management-power12") ?
                                              "--health-power12" : !strcmp(health_method, "--management-channel44") ?
