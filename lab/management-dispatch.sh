@@ -11,6 +11,7 @@ case "${1:-}" in
         flock -x 9
         "$attest" --attest-wlans
         restore_acl=
+        replay_beacon=
         if [ "$1" = --restore-wlan-options ]; then
             [ ! -e /sys/class/net/uc-test1 ] || exit 1
             snapshot=/etc/unicube/wlan-edit-config
@@ -32,6 +33,26 @@ case "${1:-}" in
             case "$acl" in macacl.[1-8]) ;; *) exit 1 ;; esac
             grep -Fxq "$acl.acl.policy=deny" "$snapshot"
             grep -Fxq "$acl.acl.status=enabled" "$snapshot"
+            replay_beacon=$(awk -F= -v ssid="$ssid" -v device="$device" '
+                $1 ~ /^wireless\.[0-9]+\.(ssid|parent|devname|beacon_rate)$/ {
+                    split($1, key, "."); row=key[2]
+                    if (key[3]=="ssid") names[row]=$2
+                    if (key[3]=="parent") bands[row]=$2
+                    if (key[3]=="devname") devices[row]=$2
+                    if (key[3]=="beacon_rate") {rates[row]=$2; seen[row]++}
+                }
+                END {
+                    for (row in names)
+                        if (names[row]==ssid && bands[row]=="wifi0" && devices[row]==device) {
+                            matched++
+                            if (seen[row]>1) exit 1
+                            rate=rates[row]
+                        }
+                    if (matched!=1) exit 1
+                    if (rate=="6000" || rate=="12000") print rate/100
+                    else if (rate!="" && rate!="1000") exit 1
+                }
+            ' "$snapshot")
             restore_acl=$acl
             set -- --management-wlan-options 1 2 1 "$pmf" "$mode"
         fi
@@ -57,7 +78,14 @@ case "${1:-}" in
         if [ -n "$restore_acl" ]; then
             [ "$(sed -n '1p' "$input")" = "$ssid" ]
             { sed -n '1,2p' "$input"; sed -n "s/^$restore_acl\.acl\.[0-9][0-9]*\.mac=//p" "$snapshot"; } |
-                "$root/native-add-wlan.sh" "$@" "$security"
+                UNICUBE_PILOT_BEACON_RATE="$replay_beacon" "$root/native-add-wlan.sh" "$@" "$security"
+            if [ -f /etc/unicube/client-locks ]; then
+                while read -r iface action mac extra; do
+                    [ "$iface" = uc-test1 ] || continue
+                    [ -z "$extra" ]
+                    UNICUBE_LOCK_HELD=1 /usr/libexec/unicube-lab/lock-ap-live.sh "$iface" "$action" "$mac"
+                done </etc/unicube/client-locks
+            fi
             exit
         fi
         if [ -n "$requested_ssid" ]; then

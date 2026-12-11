@@ -1,0 +1,26 @@
+--- a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
++++ b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
+@@ -539,6 +539,9 @@
+ 
+ 	config.start_disabled = data.ap_start_disabled;
+ 	iface_setup(config);
++	if (data.config.band == '2g' && config.bss_beacon_rate &&
++	    trim(fs.readfile('/tmp/sysinfo/board_name') ?? '') == 'ubnt,aircube-ac')
++		append('bss_beacon_rate', config.bss_beacon_rate);
+ 
+ 	iface.parse_encryption(config, data.config, phy_features);
+ 	if (data.config.band == '6g') {
+--- a/package/network/config/wifi-scripts/files-ucode/usr/share/schema/wireless.wifi-iface.json
++++ b/package/network/config/wifi-scripts/files-ucode/usr/share/schema/wireless.wifi-iface.json
+@@ -294,6 +294,11 @@
+ 		"domain_suffix_match2": {
+ 			"type": "array"
+ 		},
++		"bss_beacon_rate": {
++			"description": "Legacy beacon transmit rate, in 100 kbps units, on UniCube airCube AC 2.4 GHz AP interfaces.",
++			"type": "number",
++			"enum": [10, 20, 55, 60, 90, 110, 120, 180, 240, 360, 480, 540]
++		},
+ 		"dtim_period": {
+ 			"description": "Set the DTIM (delivery traffic information message) period. There will be one DTIM per this many beacon frames. This may be set between 1 and 255. This option only has an effect on ap wifi-ifaces.",
+ 			"type": "number",

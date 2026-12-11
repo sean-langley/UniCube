@@ -13,6 +13,8 @@ telemetry on both bands, and a controller-triggered reboot and recovery.
 Physical tagged VLAN forwarding is deferred. The channel and VLAN
 planners are read-only and do not apply controller pushes.
 
+See the [compatibility matrix](docs/compatibility.md) for hardware evidence, test scope, and current gaps.
+
 ## Repository
 
 | Path | Purpose |

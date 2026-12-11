@@ -374,3 +374,19 @@ needs validation of target port, membership and uplink preservation.
 Client locks already validate their ACL delta and still use a WLAN-scope
 reference. General SSID creation and security changes need bridge and
 authentication checks before their profile gates can be retired.
+
+## Controller SSH public keys
+
+On AirCube AC, `/etc/unicube/controller-ssh-keys` opts the device into
+SSH public-key provisioning. The UniFi Device SSH Settings key list is
+site-wide. Enabling the local option accepts that list on this device.
+
+UniCube consumes indexed `sshd.auth.key.N` records in authenticated
+configuration pushes. It checks the management settings and requires the
+rest of the configuration to match the approved inventory for a key-only
+push. It then updates its marked block in Dropbear's authorized keys file
+before acknowledging the push. Local keys outside that block are preserved.
+Removing keys from the controller removes them from the managed block on a
+subsequent accepted push. Removing the local opt-in stops future
+reconciliation. Clear the managed block first if previously provisioned
+keys should also be revoked.

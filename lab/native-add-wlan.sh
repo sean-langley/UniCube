@@ -26,6 +26,14 @@ if [ "$1" = --remove ]; then
     exit 0
 fi
 case "$1" in --create|--check) ;; *) exit 2 ;; esac
+beacon_rate=${UNICUBE_PILOT_BEACON_RATE:-}
+case "$beacon_rate" in
+    '') ;;
+    60|120)
+        grep -aq bss_beacon_rate /usr/sbin/wpad
+        iw phy phy1 info | grep -q BEACON_RATE_LEGACY ;;
+    *) exit 2 ;;
+esac
 min_rssi=0
 security=psk
 case "$#" in
@@ -182,6 +190,7 @@ CONF
             "$hidden" "$dtim" "$uapsd" "$pmf"
         if [ "$min_rssi" != 0 ]; then printf 'bss_min_assoc_rssi=%s\n' "$min_rssi"; fi
     fi
+    [ -z "$beacon_rate" ] || printf 'bss_beacon_rate=%s\n' "$beacon_rate"
     printf 'wpa_key_mgmt=%s\n' "$akm"
     if [ "$security" != psk ]; then
         # Match OpenWrt's managed BSSes by allowing both SAE PWE methods.

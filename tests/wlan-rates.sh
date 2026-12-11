@@ -51,3 +51,18 @@ data_rate=6000
 printf '%s\n' supported_rates= >>"$radio_config"
 check_mismatch 'minrate_data (requested 6000 kbps, configured 0 kbps)'
 printf '%s\n' 'WLAN rate fixtures passed'
+sed -n '/^verify_bss_beacon_rate() {/,/^}/p' "$root/lab/wlan-edit-apply.sh" >"$tmp/bss-validator"
+. "$tmp/bss-validator"
+cat >"$radio_config" <<'CONF'
+interface=phy1-ap0
+bss_beacon_rate=60
+bss=phy1-ap1
+bss_beacon_rate=120
+bss=phy1-ap2
+CONF
+verify_bss_beacon_rate phy1-ap0 60
+verify_bss_beacon_rate phy1-ap1 120
+if verify_bss_beacon_rate phy1-ap1 60 || verify_bss_beacon_rate phy1-ap2 120; then
+    exit 1
+fi
+printf '%s\n' 'BSS beacon rate fixtures passed'

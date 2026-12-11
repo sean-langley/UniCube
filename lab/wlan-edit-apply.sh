@@ -6,7 +6,7 @@ root=/etc/unicube/wireless-cutover
 lib=/usr/libexec/unicube-lab
 attest=$lib/attest-five-wlans.sh
 verify_radio_rates() {
-    awk -F= -v data="$data_rate" -v beacon="$beacon_rate" -v mgmt="$management_rate" -v cck="$cck" -v pureg="$pureg" '
+    awk -F= -v data="$data_rate" -v beacon="${1:-$beacon_rate}" -v mgmt="$management_rate" -v cck="$cck" -v pureg="$pureg" '
         function minimum(list, rates, i, rate, smallest) {
             split(list, rates, /[[:space:]]+/)
             for (i in rates) {
@@ -46,6 +46,22 @@ verify_radio_rates() {
     ' "$radio_config"
 }
 
+supports_bss_beacon_rate() {
+    [ "$band" = 2g ] || return 1
+    [ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ] &&
+        grep -Fq '"bss_beacon_rate"' /usr/share/schema/wireless.wifi-iface.json &&
+        grep -aq bss_beacon_rate /usr/sbin/wpad &&
+        iw phy "phy${radio#radio}" info | grep -q BEACON_RATE_LEGACY
+}
+
+verify_bss_beacon_rate() {
+    awk -F= -v iface="$1" -v rate="$2" '
+        $1=="interface" || $1=="bss" {selected=$2==iface}
+        selected && $1=="bss_beacon_rate" {matches+=($2==rate); seen++}
+        END {exit !(rate==0 ? seen==0 : seen==1 && matches==1)}
+    ' "$radio_config"
+}
+
 if [ "${1:-}" = check-rates ]; then
     [ "$#" -eq 7 ]
     case "$2" in 5g) radio_config=/var/run/hostapd-phy0.conf ;; 2g) radio_config=/var/run/hostapd-phy1.conf ;; *) exit 2 ;; esac
@@ -60,6 +76,33 @@ flock -x 9
 command -v hostapd_cli >/dev/null
 operation=${1:-edit}
 snapshot=${2:-}
+shared_minimum=${3:-} shared_basic=${4:-} shared_legacy=${5:-}
+shared_radio=radio1
+if [ -n "$shared_minimum" ]; then
+    [ "$operation" = edit ]
+    case "$shared_minimum:$shared_basic:$shared_legacy" in *[!0-9:]*|*::*|*:) exit 2 ;; esac
+    [ "$shared_legacy" = 0 ] || [ "$shared_legacy" = 1 ]
+    [ "$(uci -q get "wireless.$shared_radio.band")" = 2g ]
+fi
+
+apply_shared_rates() {
+    # A default request leaves the existing shared radio policy in place.
+    [ -n "$shared_minimum" ] && [ "$shared_minimum" != 0 ] || return 0
+    grep -Fxq "$shared_radio" "$work/radios" || return 1
+    list=''
+    for rate in 1000 2000 5500 6000 9000 11000 12000 18000 24000 36000 48000 54000; do
+        case "$shared_legacy:$rate" in 0:1000|0:2000|0:5500|0:11000) continue ;; esac
+        [ "$rate" -lt "$shared_minimum" ] || list="$list $rate"
+    done
+    case " $list " in *" $shared_basic "*) ;; *) return 1 ;; esac
+    for field in supported_rates basic_rate; do
+        uci -q delete "wireless.$shared_radio.$field" || :
+    done
+    for rate in $list; do uci add_list "wireless.$shared_radio.supported_rates=$rate"; done
+    uci add_list "wireless.$shared_radio.basic_rate=$shared_basic"
+    uci set "wireless.$shared_radio.legacy_rates=$shared_legacy"
+}
+
 case "$snapshot" in
     '') ;;
     /etc/unicube/wlan-edit-config.??????) [ -f "$snapshot" ] && [ ! -L "$snapshot" ] ;;
@@ -135,6 +178,27 @@ wait_live() {
 pilot=/tmp/unicube-options-pilot/pilot/second.conf
 pilot_active=0
 [ ! -L /sys/class/net/br-lan/brif/uc-test1 ] || pilot_active=1
+stage_pilot_beacon() {
+    [ "$pilot_active" = 1 ] && [ -f "$pilot" ] && [ ! -L "$pilot" ]
+    grep -Fxq 'interface=uc-test1' "$pilot"
+    grep -Fxq 'ssid=UniCube Options Pilot' "$pilot"
+    [ ! -e "$work/pilot.original" ]
+    cp -p "$pilot" "$work/pilot.original"
+    awk '$0 !~ /^bss_beacon_rate=/' "$pilot" >"$work/pilot.next"
+    if [ "$1" != 0 ]; then
+        printf 'bss_beacon_rate=%s\n' "$(($1 / 100))" >>"$work/pilot.next"
+    fi
+    printf '%s\n' "$(($1 / 100))" >"$work/pilot.rate"
+    printf '%s\n' radio1 >>"$work/radios"
+}
+
+install_pilot_beacon() {
+    [ -f "$work/pilot.next" ] || return 0
+    cp -p "$pilot" "$pilot.unicube-new" &&
+    cat "$work/pilot.next" >"$pilot.unicube-new" &&
+    mv -f "$pilot.unicube-new" "$pilot"
+}
+
 restart() {
     while read -r radio; do
         wifi down "$radio" || return 1
@@ -160,7 +224,14 @@ restore_pilot() {
     if [ ! -L /sys/class/net/br-lan/brif/uc-test1 ]; then
         ubus -t 5 call hostapd config_add "{\"iface\":\"phy1\",\"config\":\"$pilot\"}" >/dev/null || return 1
     fi
-    [ -L /sys/class/net/br-lan/brif/uc-test1 ]
+    [ -L /sys/class/net/br-lan/brif/uc-test1 ] || return 1
+    if [ -f /etc/unicube/client-locks ]; then
+        while read -r iface action mac extra; do
+            [ "$iface" = uc-test1 ] || continue
+            [ -z "$extra" ] &&
+                UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" "$action" "$mac" || return 1
+        done </etc/unicube/client-locks
+    fi
 }
 replay_existing_locks() {
     ledger=/etc/unicube/client-locks
@@ -168,7 +239,7 @@ replay_existing_locks() {
     [ -f "$ledger" ] && [ ! -L "$ledger" ] || return 1
     while read -r locked_iface action mac extra; do
         [ -z "$extra" ] || return 1
-        case "$locked_iface:$action" in phy[01]-ap[0-9]:add|phy[01]-ap[0-9]:remove) ;; *) return 1 ;; esac
+        case "$locked_iface:$action" in uc-test1:add|uc-test1:remove) continue ;; phy[01]-ap[0-9]:add|phy[01]-ap[0-9]:remove) ;; *) return 1 ;; esac
         if grep -Fxq "radio$(printf '%s' "$locked_iface" | cut -c4)" "$work/radios"; then
             UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$locked_iface" "$action" "$mac" ||
                 return 1
@@ -193,6 +264,10 @@ apply_steering() {
 
 rollback() {
     uci -q revert wireless || :
+    if [ -f "$work/pilot.original" ]; then
+        rm -f "$pilot.unicube-new"
+        cp -p "$work/pilot.original" "$pilot" || return 1
+    fi
     cp -p "$work/wireless" /etc/config/wireless &&
     cp -p "$work/wireless" "$root/candidate/wireless" &&
     cp -p "$work/interfaces" "$root/interfaces" &&
@@ -335,7 +410,14 @@ stage_creation() {
         printf 'UniCube WLAN creation: driver or country beacon mismatch on %s\n' "$band" >&2
         exit 1
     fi
-    if ! mismatch=$(verify_radio_rates); then
+    beacon_override=0
+    case "$beacon_rate" in
+        6000|12000)
+            if supports_bss_beacon_rate; then beacon_override=$((beacon_rate / 100)); fi ;;
+    esac
+    radio_beacon=$beacon_rate
+    [ "$beacon_override" = 0 ] || radio_beacon=0
+    if ! mismatch=$(verify_radio_rates "$radio_beacon"); then
         printf 'UniCube WLAN creation radio rate mismatch on %s: %s\n' "$band" "$mismatch" >&2
         exit 1
     fi
@@ -388,6 +470,9 @@ stage_creation() {
         fi
         printf "set wireless.%s.hidden='%s'\n" "$section" "$hidden"
         printf "set wireless.%s.uapsd_advertisement_enabled='%s'\n" "$section" "$uapsd"
+        if [ "$beacon_override" != 0 ]; then
+            printf "set wireless.%s.bss_beacon_rate='%s'\n" "$section" "$beacon_override"
+        fi
         printf "set wireless.%s.dtim_period='%s'\n" "$section" "$dtim"
         printf "set wireless.%s.eapol_version='%s'\n" "$section" "$eapol"
         printf "set wireless.%s.wpa_group_rekey='%s'\n" "$section" "$rekey"
@@ -406,7 +491,7 @@ stage_creation() {
             printf "add_list wireless.%s.maclist='%s'\n" "$section" "$mac"
         done <"$deny_file"
     } >>"$work/create.batch"
-    printf '%s\n' "$iface|$rrm|$transition|$hidden|$uapsd|$dtim|$eapol|$rekey|$data_rate|$beacon_rate|$management_rate|$cck|$pureg" >>"$work/created"
+    printf '%s\n' "$iface|$rrm|$transition|$hidden|$uapsd|$dtim|$eapol|$rekey|$data_rate|$beacon_rate|$management_rate|$cck|$pureg|$beacon_override" >>"$work/created"
     unset key quoted_key
 }
 
@@ -465,7 +550,8 @@ elif [ "$operation" = remove ]; then
     dirty=1
     uci batch <"$work/remove.batch" >/dev/null
 else
-    while IFS='|' read -r band old mode pmf next next_mode next_pmf isolation_id isolation radius_change steering; do
+    : >"$work/changes"
+    while IFS='|' read -r band old mode pmf next next_mode next_pmf isolation_id isolation radius_change steering next_beacon; do
         stage="edit plan band and PMF"
         case "$band" in 2g|5g) ;; *) exit 2 ;; esac
         case "$pmf:$next_pmf" in [012]:[012]) ;; *) exit 2 ;; esac
@@ -490,6 +576,19 @@ else
             [ "$(uci -q get "wireless.$device.band")" != "$band" ] || radio=$device
         done
         [ -n "$radio" ]
+        case "$next_beacon" in
+            ''|-1) next_beacon=-1 ;;
+            0|6000|12000) supports_bss_beacon_rate ;;
+            *) exit 2 ;;
+        esac
+        if [ "$band:$old:$next" = '2g:UniCube Options Pilot:UniCube Options Pilot' ] &&
+           [ "$next_beacon" != -1 ]; then
+            stage="edit temporary Options Pilot beacon"
+            [ "$mode:$pmf" = "$next_mode:$next_pmf" ]
+            [ -z "$isolation_id$steering" ] && [ "$radius_change" = 0 ]
+            stage_pilot_beacon "$next_beacon"
+            continue
+        fi
         stage="edit UCI section on $band"
         section=''
         for item in $(uci -q show wireless | sed -n 's/^wireless\.\([a-zA-Z0-9_]*\)=wifi-iface$/\1/p'); do
@@ -531,22 +630,29 @@ else
         printf '%s|%s|%s\n' "$iface" "$mode" "$pmf" >>"$work/old-live"
         printf '%s|%s|%s\n' "$iface" "$next_mode" "$next_pmf" >>"$work/live"
         mode_values "$next_mode" "$next_pmf"
-        printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$section" "$next" "$encryption" "$next_pmf" "$isolation_id" "$isolation" "$iface" "$steering" >>"$work/changes"
+        printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$section" "$next" "$encryption" "$next_pmf" "$isolation_id" "$isolation" "$iface" "$steering" "$next_beacon" >>"$work/changes"
         printf '%s\n' "$radio" >>"$work/radios"
         awk -v iface="$iface" -v ssid="$next" '$1==iface {$0=iface " " ssid} {print}' "$work/expected" >"$work/new"
         mv "$work/new" "$work/expected"
     done
-    [ -s "$work/changes" ]
+    [ -s "$work/changes" ] || [ -f "$work/pilot.next" ]
     sort -u "$work/radios" >"$work/sorted"
     mv "$work/sorted" "$work/radios"
     stage=edit-live-preflight
     live "$work/interfaces" "$work/old-live" || { stage=${live_failure:-$stage}; exit 1; }
     stage=staging
     dirty=1
-    while IFS='|' read -r section next encryption pmf isolation_id isolation iface steering; do
+    while IFS='|' read -r section next encryption pmf isolation_id isolation iface steering next_beacon; do
         uci set "wireless.$section.ssid=$next"
         uci set "wireless.$section.encryption=$encryption"
         uci set "wireless.$section.ieee80211w=$pmf"
+        case "$next_beacon" in
+            0) uci -q delete "wireless.$section.bss_beacon_rate" || : ;;
+            6000|12000) uci set "wireless.$section.bss_beacon_rate=$((next_beacon / 100))" ;;
+        esac
+        if [ "$next_beacon" != -1 ]; then
+            printf '%s %s\n' "$iface" "$((next_beacon / 100))" >>"$work/beacon-edits"
+        fi
         case "$steering" in
             1) uci set "wireless.$section.unicube_steering=1" ;;
             0) uci -q delete "wireless.$section.unicube_steering" || : ;;
@@ -561,15 +667,18 @@ else
             printf '%s %s\n' "$iface" "$isolation" >>"$work/isolation-edits"
         fi
     done <"$work/changes"
+    install_pilot_beacon
     if [ -f "$work/radius-edit.batch" ]; then uci batch <"$work/radius-edit.batch" >/dev/null; fi
 fi
+stage=shared-radio-rates
+apply_shared_rates
 stage=radio-reload
 restart
 stage=live-inventory-and-security
 wait_live "$work/expected" "$work/live"
 verify_edited_radius || { stage=${live_failure:-RADIUS verification}; exit 1; }
 if [ "$operation" = create ]; then
-    while IFS='|' read -r iface rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg; do
+    while IFS='|' read -r iface rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg beacon_override; do
         stage="live options on $iface"
         if [ -f "$work/radius.$iface" ]; then
             stage="live RADIUS settings on $iface"
@@ -588,7 +697,12 @@ if [ "$operation" = create ]; then
             exit 1
         fi
         grep -Fxq "driver=nl80211" "$radio_config" && ! grep -q '^ieee80211d=1$' "$radio_config"
-        if ! mismatch=$(verify_radio_rates); then
+        radio_beacon=$beacon_rate
+        if [ "$beacon_override" != 0 ]; then
+            verify_bss_beacon_rate "$iface" "$beacon_override"
+            radio_beacon=0
+        fi
+        if ! mismatch=$(verify_radio_rates "$radio_beacon"); then
             printf 'UniCube WLAN creation radio rate mismatch on %s: %s\n' "$iface" "$mismatch" >&2
             exit 1
         fi
@@ -620,6 +734,20 @@ if [ "$operation" = create ]; then
         ' "/var/run/hostapd-${iface%-ap*}.conf"
     done <"$work/created"
 fi
+if [ -n "$shared_minimum" ] && [ "$shared_minimum" != 0 ]; then
+    stage=live-shared-radio-rates
+    radio_config=/var/run/hostapd-phy1.conf
+    data_rate=$shared_minimum beacon_rate=0 management_rate=$shared_basic
+    cck=0 pureg=0
+    verify_radio_rates
+fi
+if [ -f "$work/beacon-edits" ]; then
+    stage=live-beacon-rate
+    while read -r iface rate; do
+        radio_config="/var/run/hostapd-${iface%-ap*}.conf"
+        verify_bss_beacon_rate "$iface" "$rate"
+    done <"$work/beacon-edits"
+fi
 stage=live-isolation
 if [ -f "$work/isolation-edits" ]; then
     while read -r iface isolation; do
@@ -633,6 +761,12 @@ stage=client-lock-replay
 replay_existing_locks
 stage=pilot-restore
 restore_pilot
+if [ -f "$work/pilot.rate" ]; then
+    stage=live-pilot-beacon-rate
+    radio_config=$pilot
+    verify_bss_beacon_rate uc-test1 "$(cat "$work/pilot.rate")"
+    [ "$(ubus -t 3 call hostapd.uc-test1 get_status | jsonfilter -e '@.status')" = ENABLED ]
+fi
 stage=commit
 uci commit wireless
 cp -p /etc/config/wireless "$root/candidate/wireless"

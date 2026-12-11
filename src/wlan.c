@@ -773,6 +773,25 @@ static bool radius_fields_differ(const char *current, const char *incoming, cons
                                 next.accounting, next.accounting_count);
 }
 
+static bool read_creation_rates(const char *config, const char *row, struct uc_wlan_edit *edit);
+
+static bool editable_beacon_rate(const char *config, const char *wlan, unsigned *rate)
+{
+    *rate = 0;
+    unsigned count = field_count(config, wlan, "beacon_rate");
+    if (!count)
+        return true;
+    if (count != 1)
+        return false;
+    if (equals(config, wlan, "beacon_rate", "1000"))
+        *rate = 1000;
+    else if (equals(config, wlan, "beacon_rate", "6000"))
+        *rate = 6000;
+    else if (equals(config, wlan, "beacon_rate", "12000"))
+        *rate = 12000;
+    return *rate != 0;
+}
+
 static void retain_wlan_scope(const char *config, const struct wlan_scope_pair *rows,
                               const struct uc_wlan_change *changes,
                               size_t count, char *out)
@@ -780,6 +799,7 @@ static void retain_wlan_scope(const char *config, const struct wlan_scope_pair *
     static const char *const identity[] = {"ssid", NULL};
     static const char *const isolation[] = {"l2_isolation", NULL};
     static const char *const steering[] = {"no2ghz_oui", NULL};
+    static const char *const beacon[] = {"beacon_rate", "minrate_data", "mgmt_rate", "minrate_cck_rates.status", "pureg", NULL};
     static const char *const auth[] = {
         "ssid", "pmf.status", "pmf.mode", NULL
     };
@@ -797,6 +817,8 @@ static void retain_wlan_scope(const char *config, const struct wlan_scope_pair *
                         editable_field(config, n, rows[i].wlan, isolation)) ||
                        (changes[i].steering_changed &&
                         editable_field(config, n, rows[i].wlan, steering)) ||
+                       (changes[i].beacon_rate_changed &&
+                        editable_field(config, n, rows[i].wlan, beacon)) ||
                        editable_field(config, n, rows[i].aaa, auth) ||
                        (strcmp(changes[i].old.mode, changes[i].next.mode) &&
                         editable_field(config, n, rows[i].aaa, security));
@@ -814,6 +836,64 @@ static void retain_wlan_scope(const char *config, const struct wlan_scope_pair *
         config += record;
     }
     *out = 0;
+}
+
+static size_t plan_beacon_only(const char *current, const char *incoming,
+                               struct uc_wlan_change changes[UC_MAX_WLANS])
+{
+    static const char *const fields[] = {
+        "beacon_rate", "minrate_data", "mgmt_rate", "minrate_cck_rates.status", "pureg", NULL
+    };
+    struct uc_wlan_binding inventory[UC_MAX_WLANS];
+    struct wlan_scope_pair rows[UC_MAX_WLANS];
+    size_t size = uc_wlan_bindings(current, inventory), count = 0;
+    for (size_t i = 0; i < size; i++) {
+        const struct uc_wlan_binding *binding = &inventory[i];
+        if (binding->five_ghz || strcmp(binding->ssid, "UniCube Options Pilot"))
+            continue;
+        char *wlan = rows[count].wlan, *aaa = rows[count].aaa;
+        struct uc_wlan_change change = {0};
+        if (!find_wlan(current, binding->ssid, "wifi0", wlan, aaa) ||
+            !editable_beacon_rate(current, wlan, &change.old.beacon_rate) ||
+            !editable_beacon_rate(incoming, wlan, &change.next.beacon_rate) ||
+            change.old.beacon_rate == change.next.beacon_rate ||
+            !read_creation_rates(current, wlan, &change.old) ||
+            !read_creation_rates(incoming, wlan, &change.next))
+            continue;
+        strcpy(change.old.ssid, binding->ssid);
+        strcpy(change.next.ssid, binding->ssid);
+        change.beacon_rate_changed = true;
+        changes[count++] = change;
+    }
+    if (!count)
+        return 0;
+    char *before = malloc(strlen(current) + 1), *after = malloc(strlen(incoming) + 1);
+    bool match = false;
+    if (before && after) {
+        const char *configs[] = {current, incoming};
+        char *outputs[] = {before, after};
+        for (size_t k = 0; k < 2; k++) {
+            const char *line = configs[k];
+            char *out = outputs[k];
+            while (*line) {
+                size_t length = strcspn(line, "\n");
+                size_t record = length + (line[length] == '\n');
+                bool rate = false;
+                for (size_t j = 0; j < count; j++)
+                    rate |= editable_field(line, length, rows[j].wlan, fields);
+                if (!rate) {
+                    memcpy(out, line, record);
+                    out += record;
+                }
+                line += record;
+            }
+            *out = '\0';
+        }
+        match = uc_config_scope_creation(before, after);
+    }
+    free(before);
+    free(after);
+    return match ? count : 0;
 }
 
 size_t uc_wlan_plan_edits(const char *current, const char *incoming,
@@ -852,19 +932,26 @@ size_t uc_wlan_plan_edits(const char *current, const char *incoming,
             continue;
         change->steering_changed = old_steering != new_steering;
         change->steering_requested = new_steering;
+        change->beacon_rate_changed = !binding->five_ghz &&
+            editable_beacon_rate(current, wlan, &change->old.beacon_rate) &&
+            editable_beacon_rate(incoming, wlan, &change->next.beacon_rate) &&
+            change->old.beacon_rate != change->next.beacon_rate &&
+            read_creation_rates(current, wlan, &change->old) &&
+            read_creation_rates(incoming, wlan, &change->next);
         change->radius_row[0] = '\0';
         if (!strncmp(change->old.mode, "eap", 3) && radius_fields_differ(current, incoming, aaa))
             strcpy(change->radius_row, aaa);
         if (!strcmp(change->old.ssid, change->next.ssid) &&
             !strcmp(change->old.mode, change->next.mode) &&
-            change->old.pmf == change->next.pmf && !change->isolation_changed && !change->radius_row[0] && !change->steering_changed)
+            change->old.pmf == change->next.pmf && !change->isolation_changed && !change->radius_row[0] && !change->steering_changed &&
+            !change->beacon_rate_changed)
             continue;
         change->five_ghz = binding->five_ghz;
         strcpy(change->id, binding->id);
         count++;
     }
     if (!count)
-        return 0;
+        return plan_beacon_only(current, incoming, changes);
 
     char *before = malloc(strlen(current) + 1);
     char *after = malloc(strlen(incoming) + 1);
@@ -883,7 +970,7 @@ size_t uc_wlan_plan_edits(const char *current, const char *incoming,
     }
     free(before);
     free(after);
-    return valid ? count : 0;
+    return valid ? count : plan_beacon_only(current, incoming, changes);
 }
 
 /* Reconcile only the independently attested visibility and PMF fields. */
@@ -1023,6 +1110,57 @@ static bool read_creation_rates(const char *config, const char *row, struct uc_w
     return !(edit->pureg && edit->cck_rates) &&
            (edit->cck_rates || !field_count(config, row, "minrate_cck_rates.status") ||
             equals(config, row, "minrate_cck_rates.status", "false"));
+}
+
+bool uc_wlan_shared_rates(const char *config, bool five_ghz,
+                          struct uc_radio_rate_plan *plan)
+{
+    static const unsigned rates[] = {1000, 2000, 5500, 6000, 9000, 11000,
+                                     12000, 18000, 24000, 36000, 48000, 54000};
+    struct uc_wlan_binding inventory[UC_MAX_WLANS];
+    size_t count = uc_wlan_bindings(config, inventory);
+    struct uc_radio_rate_plan selected = {0};
+    bool found = false, defaults = false;
+    const char *band = five_ghz ? "wifi1" : "wifi0";
+    for (size_t i = 0; i < count; i++) {
+        if (inventory[i].five_ghz != five_ghz)
+            continue;
+        char wlan[24], aaa[24];
+        struct uc_wlan_edit request = {0};
+        if (!find_wlan(config, inventory[i].ssid, band, wlan, aaa) ||
+            !read_creation_rates(config, wlan, &request))
+            return false;
+        found = true;
+        bool legacy = !five_ghz && !request.pureg &&
+            !equals(config, wlan, "minrate_cck_rates.status", "false");
+        if ((!request.data_rate && !request.pureg &&
+             (five_ghz || legacy)) ||
+            (legacy && request.data_rate <= 1000) ||
+            (five_ghz && request.data_rate <= 6000)) {
+            defaults = true;
+            continue;
+        }
+        unsigned minimum = 0, basic = 0;
+        for (size_t j = 0; j < sizeof(rates) / sizeof(*rates); j++) {
+            unsigned rate = rates[j];
+            if ((!legacy && (rate < 6000 || rate == 11000)) ||
+                rate < request.data_rate)
+                continue;
+            if (!minimum)
+                minimum = rate;
+            if (rate == request.management_rate)
+                basic = rate;
+        }
+        if (!minimum)
+            return false;
+        if (!selected.minimum || minimum < selected.minimum ||
+            (minimum == selected.minimum && legacy && !selected.legacy))
+            selected = (struct uc_radio_rate_plan){ minimum, basic ? basic : minimum, legacy };
+    }
+    if (!found)
+        return false;
+    *plan = defaults ? (struct uc_radio_rate_plan){ .legacy = !five_ghz } : selected;
+    return true;
 }
 
 static bool read_creation_options(const char *config, const char *wlan,

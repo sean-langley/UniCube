@@ -6,7 +6,7 @@ iface=$1
 action=$2
 mac=$3
 case "$iface" in
-    phy[01]-ap[0-9]) ;;
+    phy[01]-ap[0-9]|uc-test1) ;;
     *) exit 2 ;;
 esac
 printf '%s\n' "$mac" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
@@ -31,6 +31,10 @@ if [ "${UNICUBE_LOCK_HELD:-0}" != 1 ]; then
     flock -x 9
 fi
 file="/var/run/hostapd-$iface.maclist"
+if [ "$iface" = uc-test1 ]; then
+    file=/tmp/unicube-options-pilot/pilot/second.deny
+    grep -Fxq "deny_mac_file=$file" /tmp/unicube-options-pilot/pilot/second.conf
+fi
 [ -f "$file" ] && [ ! -L "$file" ]
 before=$(acl SHOW)
 case "$before" in FAIL*|UNKNOWN*) exit 1 ;; esac

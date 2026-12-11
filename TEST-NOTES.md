@@ -1,17 +1,24 @@
-# UniCube v0.2.2-r63 test firmware
+# UniCube r70 test build
 
-On airCube AC, the OpenWrt boot defaults disable PoE passthrough and retire the stock WAN switch assignment and WAN interfaces. This runs on clean installs and on upgrades with retained settings. The management VLAN, uplink, and two LAN switch mappings are preserved. The controller can request tagged VLAN 2 on Port 2 only when the WAN switch assignment and interfaces are gone and the PoE GPIO is off.
+Adds opt-in UniFi SSH public-key provisioning on airCube AC. UniCube
+preserves keys installed outside its managed block. See the source
+provisioning notes for scope and opt-in behavior.
 
-The isolated wired Pi test passed tagged VLAN 2 traffic after the equivalent WAN change on r59. Controller provisioning and the packaged boot migration still need hardware validation.
+Bedroom AP hardware test: a temporary MIPS harness used the r70 inform
+decoder and configuration apply path. It replayed authenticated UniFi
+setparam messages based on the AP's approved configuration, using a
+disposable session. Dropbear accepted the disposable Ed25519 key after
+the add and rejected it after the remove. The original key file matched
+byte-for-byte afterward, and a fresh SSH connection with the original
+credentials worked. The enrollment and network, wireless, and Dropbear
+configuration hashes matched before and after. The existing WLAN
+attestation passed and the uplink reported 1000 Mbps full duplex.
 
-OpenWrt on Bedroom AP accepted the exact image with its non-flashing compatibility check. The image checksum computed on-device matched SHA256SUMS.
-
-The startup migration also passed against disposable configuration files using Bedroom AP's OpenWrt UCI. It removed the stock WAN VLAN and interfaces, set PoE output to off, preserved the static LAN address and VLAN 1 membership, retained VLAN 99, and refreshed the protected network checksum. A second execution made no further network changes.
-
-With a deliberately mismatched protected checksum, the migration rejected the network change, preserved the saved network file byte-for-byte, and cleared its pending network edits. Restoring the expected checksum allowed the retry to succeed.
-
-## Bedroom AP live results
-
-The settings-preserving wired upgrade booted r63. Static network, Dropbear and the enrollment session matched their pre-upgrade checksums. UniFi showed the same Bedroom AP Online with a GbE uplink to MDF Switch 1-6 Port 6. The production WLAN attestation passed. WAN had no switch membership or WAN interfaces, and the PoE output GPIO and saved setting both read zero.
-
-UniFi applied the existing GUEST VLAN 2 as the sole tagged override on LAN 2 while keeping native VLAN 1. The AP reported VID 2 with tagged CPU and LAN 2 membership. The wired Pi completed three tagged ping round trips with zero loss while keeping wired management on the native VLAN. Restoring the original UniFi LAN 2 setting removed the membership. The Port VLAN toggle was returned to its original off state. The AP passed the wired and WLAN checks after removal, with 1,184 KiB agent RSS and a 1,804 KiB peak.
+The replay was repeated after a wired r70 sysupgrade. Bedroom AP
+returned Online under the same enrollment. The pre-upgrade authorized
+keys, enrollment, network, wireless and Dropbear configuration hashes
+matched after reboot. Both replay operations passed on the installed r70
+system using the temporary harness, and the wired SSH, three production
+SSID and 1 Gbps full-duplex uplink checks passed again. No site-wide
+controller changes were made. Live controller delivery of key changes
+remains unverified.

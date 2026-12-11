@@ -1,0 +1,42 @@
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -3355,6 +3355,16 @@
+ 				   line);
+ 			return 1;
+ 		}
++	} else if (os_strcmp(buf, "bss_beacon_rate") == 0) {
++		char *end;
++		long rate = strtol(pos, &end, 10);
++
++		if (end == pos || *end || rate < 10 || rate > 540 ||
++		    rate % 5) {
++			wpa_printf(MSG_ERROR, "Line %d: invalid %s", line, buf);
++			return 1;
++		}
++		bss->bss_beacon_rate = rate;
+ 	} else if (os_strcmp(buf, "beacon_rate") == 0) {
+ 		int val;
+ 
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -283,6 +283,7 @@
+  * struct hostapd_bss_config - Per-BSS configuration
+  */
+ struct hostapd_bss_config {
++	unsigned int bss_beacon_rate;
+ 	int bss_min_assoc_rssi;
+ 	char iface[IFNAMSIZ + 1];
+ 	char bridge[IFNAMSIZ + 1];
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -2560,6 +2560,10 @@
+ 	params->basic_rates = hapd->iface->basic_rates;
+ 	params->beacon_rate = hapd->iconf->beacon_rate;
+ 	params->rate_type = hapd->iconf->rate_type;
++	if (hapd->conf->bss_beacon_rate) {
++		params->beacon_rate = hapd->conf->bss_beacon_rate;
++		params->rate_type = BEACON_RATE_LEGACY;
++	}
+ 	params->ssid = hapd->conf->ssid.ssid;
+ 	params->ssid_len = hapd->conf->ssid.ssid_len;
+ 	if ((hapd->conf->wpa & (WPA_PROTO_WPA | WPA_PROTO_RSN)) ==

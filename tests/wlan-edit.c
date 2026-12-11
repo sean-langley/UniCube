@@ -162,6 +162,67 @@ int main(void)
     strcpy(wrong_bridge, new_wlan);
     memcpy(strstr(wrong_bridge, "aaa.1.br.devname=br0") + strlen("aaa.1.br.devname="), "br1", 3);
     assert(!uc_wlan_create_identity(wrong_bridge, "Example", "wifi0", &edit, id, key));
+    struct uc_radio_rate_plan shared;
+    const char *mixed_defaults =
+        WLAN("1", "0", "Rate Test") AUTH("1", "Rate Test", "test-password") PSK("1")
+        "wireless.1.minrate_data=12000\nwireless.1.minrate_cck_rates.status=false\n"
+        WLAN("2", "0", "Default Test") AUTH("2", "Default Test", "test-password") PSK("2");
+    assert(uc_wlan_shared_rates(mixed_defaults, false, &shared));
+    assert(shared.minimum == 0 && shared.legacy);
+    const char *raised =
+        WLAN("1", "1", "Rate Test") AUTH("1", "Rate Test", "test-password") PSK("1")
+        "wireless.1.minrate_data=24000\nwireless.1.mgmt_rate=24000\n"
+        WLAN("2", "1", "Other Test") AUTH("2", "Other Test", "test-password") PSK("2")
+        "wireless.2.minrate_data=12000\nwireless.2.mgmt_rate=12000\n";
+    assert(uc_wlan_shared_rates(raised, true, &shared));
+    assert(shared.minimum == 12000 && shared.basic == 12000 && !shared.legacy);
+    assert(!uc_wlan_shared_rates(raised, false, &shared));
+    const char *controller_default = WLAN("1", "0", "Rate Test")
+        AUTH("1", "Rate Test", "test-password") PSK("1")
+        "wireless.1.beacon_rate=1000\nwireless.1.minrate_data=1000\n"
+        "wireless.1.mgmt_rate=1000\nwireless.1.minrate_cck_rates.status=true\n"
+        "wireless.1.pureg=0\n";
+    const char *rate6 = WLAN("1", "0", "Rate Test") AUTH("1", "Rate Test", "test-password")
+        PSK("1") "wireless.1.beacon_rate=6000\n";
+    const char *rate12 = WLAN("1", "0", "Rate Test") AUTH("1", "Rate Test", "test-password")
+        PSK("1") "wireless.1.beacon_rate=12000\n";
+    const char *rate_default = WLAN("1", "0", "Rate Test")
+        AUTH("1", "Rate Test", "test-password") PSK("1");
+    struct uc_wlan_change rate_edits[UC_MAX_WLANS];
+    assert(uc_wlan_plan_edits(controller_default, rate12, rate_edits) == 1);
+    assert(rate_edits[0].old.beacon_rate == 1000 && rate_edits[0].next.beacon_rate == 12000);
+    assert(uc_wlan_plan_edits(rate12, controller_default, rate_edits) == 1);
+    assert(rate_edits[0].next.beacon_rate == 1000);
+    assert(uc_wlan_plan_edits(rate6, rate12, rate_edits) == 1);
+    assert(rate_edits[0].beacon_rate_changed && rate_edits[0].next.beacon_rate == 12000);
+    assert(uc_wlan_plan_edits(rate12, rate_default, rate_edits) == 1);
+    assert(rate_edits[0].beacon_rate_changed && rate_edits[0].next.beacon_rate == 0);
+    const char *rate_with_floor = WLAN("1", "0", "Rate Test")
+        AUTH("1", "Rate Test", "test-password") PSK("1")
+        "wireless.1.beacon_rate=12000\nwireless.1.minrate_data=12000\n";
+    assert(uc_wlan_plan_edits(rate6, rate_with_floor, rate_edits) == 1);
+    /* The temporary BSS can carry a security shape outside the edit planner.
+     * A rate-only push must preserve that shape byte-for-byte. */
+#define PILOT WLAN("4", "0", "UniCube Options Pilot") \
+    "aaa.4.ssid=UniCube Options Pilot\naaa.4.devname=ath4\naaa.4.status=enabled\n"
+    const char *pilot_before = PILOT "wireless.4.beacon_rate=1000\n";
+    const char *pilot_after = PILOT "wireless.4.beacon_rate=12000\n";
+    assert(uc_wlan_plan_edits(pilot_before, pilot_after, rate_edits) == 1);
+    assert(rate_edits[0].beacon_rate_changed && rate_edits[0].next.beacon_rate == 12000);
+    assert(!uc_wlan_plan_edits(pilot_before,
+        PILOT "wireless.4.beacon_rate=12000\naaa.4.pmf.mode=2\n", rate_edits));
+    const char *pilot_acl_before = PILOT "wireless.4.beacon_rate=1000\n"
+        "macacl.4.acl.1.mac=02:00:00:00:00:01\n"
+        "macacl.4.acl.2.mac=02:00:00:00:00:02\n";
+    const char *pilot_acl_reordered = PILOT "wireless.4.beacon_rate=12000\n"
+        "macacl.4.acl.1.mac=02:00:00:00:00:02\n"
+        "macacl.4.acl.2.mac=02:00:00:00:00:01\n";
+    assert(uc_wlan_plan_edits(pilot_acl_before, pilot_acl_reordered, rate_edits) == 1);
+    const char *pilot_acl_changed = PILOT "wireless.4.beacon_rate=12000\n"
+        "macacl.4.acl.1.mac=02:00:00:00:00:02\n"
+        "macacl.4.acl.2.mac=02:00:00:00:00:03\n";
+    assert(!uc_wlan_plan_edits(pilot_acl_before, pilot_acl_changed, rate_edits));
+#undef PILOT
     const char *sae = WLAN("1", "1", "Secure") AUTH("1", "Secure", "test-password")
         "wireless.1.mode=master\nwireless.1.is_guest=false\nwireless.1.l2_isolation=disabled\n"
         "aaa.1.is_guest=false\naaa.1.id=123\naaa.1.br.devname=br0\n"

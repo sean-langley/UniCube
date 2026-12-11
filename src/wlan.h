@@ -64,9 +64,17 @@ struct uc_wlan_change {
     char id[25], radius_row[24];
     bool five_ghz, isolation_changed, isolation_requested;
     bool steering_changed, steering_requested;
+    bool beacon_rate_changed;
 };
 size_t uc_wlan_plan_edits(const char *current, const char *incoming,
                           struct uc_wlan_change changes[UC_MAX_WLANS]);
+
+struct uc_radio_rate_plan {
+    unsigned minimum, basic;
+    bool legacy;
+};
+bool uc_wlan_shared_rates(const char *config, bool five_ghz,
+                          struct uc_radio_rate_plan *plan);
 
 bool uc_wlan_create_identity(const char *config, const char *ssid,
                              const char *band, struct uc_wlan_edit *edit,

@@ -6,6 +6,7 @@
 #include "switch.h"
 #include "radio.h"
 #include "netstats.h"
+#include "ssh-keys.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -638,6 +639,19 @@ static bool run_wlan_edit(const struct uc_wlan_change *changes, size_t count,
     if (!plan)
         return false;
     bool ok = true;
+    char shared_minimum[8] = "", shared_basic[8] = "", shared_legacy[2] = "";
+    for (size_t i = 0; i < count; i++) {
+        if (!changes[i].beacon_rate_changed)
+            continue;
+        struct uc_radio_rate_plan rates;
+        ok = uc_wlan_shared_rates(incoming, false, &rates);
+        if (ok) {
+            snprintf(shared_minimum, sizeof(shared_minimum), "%u", rates.minimum);
+            snprintf(shared_basic, sizeof(shared_basic), "%u", rates.basic);
+            strcpy(shared_legacy, rates.legacy ? "1" : "0");
+        }
+        break;
+    }
     if (create_count)
         ok = fprintf(plan, "%zu\n", create_count) > 0;
     for (size_t i = 0; i < create_count && ok; i++) {
@@ -659,11 +673,12 @@ static bool run_wlan_edit(const struct uc_wlan_change *changes, size_t count,
     }
     for (size_t i = 0; i < count && ok; i++) {
         const struct uc_wlan_change *c = &changes[i];
-        ok = fprintf(plan, "%s|%s|%s|%d|%s|%s|%d|%s|%d|%d|%s\n",
+        ok = fprintf(plan, "%s|%s|%s|%d|%s|%s|%d|%s|%d|%d|%s|%d\n",
                      c->five_ghz ? "5g" : "2g", c->old.ssid, c->old.mode, c->old.pmf,
                      c->next.ssid, c->next.mode, c->next.pmf,
                      c->isolation_changed ? c->id : "", c->isolation_requested, !!c->radius_row[0],
-                     c->steering_changed ? (c->steering_requested ? "1" : "0") : "") > 0;
+                     c->steering_changed ? (c->steering_requested ? "1" : "0") : "",
+                     c->beacon_rate_changed ? (c->next.beacon_rate == 1000 ? 0 : (int)c->next.beacon_rate) : -1) > 0;
         if (ok && c->radius_row[0]) {
             struct uc_wlan_enterprise radius;
             ok = uc_wlan_enterprise_security(incoming, c->radius_row, &radius) &&
@@ -679,7 +694,7 @@ static bool run_wlan_edit(const struct uc_wlan_change *changes, size_t count,
     if (!child) {
         if (dup2(fileno(plan), STDIN_FILENO) >= 0)
             execl("/bin/sh", "sh", "/usr/libexec/unicube-lab/wlan-edit-apply.sh",
-                  create_count ? "create" : remove_count ? "remove" : "edit", pending, (char *)NULL);
+                  create_count ? "create" : remove_count ? "remove" : "edit", pending, shared_minimum, shared_basic, shared_legacy, (char *)NULL);
         _exit(127);
     }
     fclose(plan);
@@ -869,6 +884,92 @@ static bool port_vlan_scope(const char *baseline, const char *incoming, int rssi
     return match;
 }
 
+static bool live_radio_rssi_matches(unsigned radio, int threshold)
+{
+    char path[48], expected[48], line[256];
+    snprintf(path, sizeof(path), "/var/run/hostapd-phy%u.conf", radio);
+    snprintf(expected, sizeof(expected), "rssi_reject_assoc_rssi=%d\n", threshold);
+    FILE *input = fopen(path, "r");
+    if (!input)
+        return false;
+    bool seen = false, matches = true;
+    while (fgets(line, sizeof(line), input)) {
+        if (!strncmp(line, "bss=", 4))
+            break;
+        if (strncmp(line, "rssi_reject_assoc_rssi=", sizeof("rssi_reject_assoc_rssi=") - 1))
+            continue;
+        if (seen || strcmp(line, expected))
+            matches = false;
+        seen = true;
+    }
+    bool ok = !ferror(input) && matches && (seen || !threshold);
+    fclose(input);
+    return ok;
+}
+
+static void trace_wlan_rate_fields(const char *config)
+{
+    static const char *const fields[] = {
+        "beacon_rate", "minrate_data", "mgmt_rate", "minrate_cck_rates.status", "pureg"
+    };
+    for (const char *line = config; *line;) {
+        size_t length = strcspn(line, "\n");
+        unsigned row;
+        int offset = 0;
+        if (sscanf(line, "wireless.%u.%n", &row, &offset) == 1 && offset > 0) {
+            for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i++) {
+                size_t key = strlen(fields[i]);
+                size_t start = (size_t)offset + key + 1;
+                if (length <= start || length - start > 7 ||
+                    memcmp(line + offset, fields[i], key) || line[start - 1] != '=')
+                    continue;
+                size_t count = length - start;
+                const char *value = line + start;
+                if (strspn(value, "0123456789") == count ||
+                    (count == 4 && !memcmp(value, "true", count)) ||
+                    (count == 5 && !memcmp(value, "false", count)))
+                    fprintf(stderr, "UniCube rate request wireless.%u.%s=%.*s\n",
+                            row, fields[i], (int)count, value);
+                break;
+            }
+        }
+        line += length + (line[length] == '\n');
+    }
+}
+
+static size_t plan_wlan_edits_with_live_rssi(const char *saved, const char *incoming,
+                                            struct uc_wlan_change changes[UC_MAX_WLANS])
+{
+    size_t count = uc_wlan_plan_edits(saved, incoming, changes);
+    if (count)
+        return count;
+    char *before = strdup(saved), *after = strdup(incoming);
+    int previous[2], requested[2];
+    bool old_valid = before && uc_config_radio_rssi(before, previous);
+    bool new_valid = after && uc_config_radio_rssi(after, requested);
+    bool live_match = new_valid && live_radio_rssi_matches(1, requested[0]) &&
+        live_radio_rssi_matches(0, requested[1]);
+    if (old_valid && live_match) {
+        count = uc_wlan_plan_edits(before, after, changes);
+        bool rates = false;
+        for (size_t i = 0; i < count; i++)
+            rates |= changes[i].beacon_rate_changed;
+        if (!rates)
+            count = 0;
+    }
+    if (!count && strstr(incoming, ".beacon_rate=")) {
+        fprintf(stderr, "UniCube rate planning failed: saved station records=%d, requested=%d, live RSSI match=%d\n",
+                old_valid, new_valid, live_match);
+        trace_wlan_rate_fields(incoming);
+    }
+    free(before);
+    free(after);
+    return count;
+}
+
+static bool lock_delta_with_live_rssi(const char *before, const char *after,
+                                     struct uc_lock_delta *delta);
+
 static bool managed_wlan_edit(const char *baseline, const char *incoming, int pilot_pmf)
 {
     struct uc_wlan_change changes[UC_MAX_WLANS];
@@ -876,6 +977,19 @@ static bool managed_wlan_edit(const char *baseline, const char *incoming, int pi
     if (saved && !wlan_snapshot_matches_inventory(baseline, saved)) {
         free(saved);
         saved = NULL;
+    }
+    char *locks = read_baseline(LOCK_SNAPSHOT);
+    if (locks) {
+        ignore_display_name(locks);
+        normalize_auto_power(locks);
+        struct uc_lock_delta delta;
+        if (saved && lock_delta_with_live_rssi(saved, locks, &delta) &&
+            live_wlan_acls_match(locks, pilot_pmf)) {
+            free(saved);
+            saved = locks;
+            locks = NULL;
+        }
+        free(locks);
     }
     struct uc_lock_delta reordered;
     bool restore_pilot = saved && pilot_pmf < 0 &&
@@ -915,7 +1029,7 @@ static bool managed_wlan_edit(const char *baseline, const char *incoming, int pi
         free(saved);
         return true;
     }
-    size_t count = uc_wlan_plan_edits(saved ? saved : baseline, incoming, changes);
+    size_t count = plan_wlan_edits_with_live_rssi(saved ? saved : baseline, incoming, changes);
     struct uc_wlan_create creations[UC_MAX_WLANS];
     size_t create = count ? 0 : uc_wlan_plan_create_checked(saved ? saved : baseline, incoming, creations, verify_live_wlan_rates);
     struct uc_wlan_remove removals[UC_MAX_WLANS];
@@ -962,6 +1076,23 @@ static bool managed_wlan_edit(const char *baseline, const char *incoming, int pi
     return false;
 }
 
+static bool lock_delta_with_live_rssi(const char *before, const char *after,
+                                     struct uc_lock_delta *delta)
+{
+    if (uc_lock_delta(before, after, delta))
+        return true;
+    char *old = strdup(before), *next = strdup(after);
+    int previous[2], requested[2];
+    bool ok = old && next && uc_config_radio_rssi(old, previous) &&
+        uc_config_radio_rssi(next, requested) &&
+        live_radio_rssi_matches(1, requested[0]) &&
+        live_radio_rssi_matches(0, requested[1]) &&
+        uc_lock_delta(old, next, delta);
+    free(old);
+    free(next);
+    return ok;
+}
+
 static bool apply_client_lock(struct session *s, const char *baseline, char *incoming)
 {
     if (!access(LOCK_PENDING, F_OK))
@@ -986,9 +1117,19 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
     if (previous)
         normalize_auto_power(previous);
     struct uc_lock_delta delta;
-    bool valid = (!s->lock_applied || previous) &&
-                 uc_lock_same_scope(base, incoming) &&
-                 uc_lock_delta(previous ? previous : base, incoming, &delta);
+    char *wlan = read_baseline(WLAN_SNAPSHOT);
+    if (wlan) {
+        ignore_display_name(wlan);
+        normalize_auto_power(wlan);
+    }
+    bool valid = previous ? lock_delta_with_live_rssi(previous, incoming, &delta) :
+        (!s->lock_applied && lock_delta_with_live_rssi(base, incoming, &delta));
+    /* A stale lock snapshot can predate WLAN edits. Only add verifiable
+     * entries when falling back to the WLAN snapshot, preserving old locks. */
+    if (!valid && wlan)
+        valid = lock_delta_with_live_rssi(wlan, incoming, &delta) &&
+            delta.added && !delta.removed;
+    free(wlan);
     free(previous);
     free(base);
     if (!valid || !scoped_helper("/usr/libexec/unicube-lab/attest-five-wlans.sh",
@@ -996,6 +1137,8 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
         return false;
     if (!(delta.added | delta.removed))
         return !s->lock_applied || save_lock_snapshot(s->lock_applied);
+    struct uc_wlan_binding bindings[UC_MAX_WLANS];
+    size_t binding_count = uc_wlan_bindings(incoming, bindings);
     char interfaces[8][16];
     char *args[27] = {"/usr/libexec/unicube-lab/lock-ap-state.sh", "batch"};
     size_t count = 2;
@@ -1004,11 +1147,17 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
         if (!((delta.added | delta.removed) & bit))
             continue;
         const struct uc_wlan_binding *binding = NULL;
-        for (size_t j = 0; j < s->binding_count; j++)
-            if (!strcmp(s->bindings[j].name, delta.devices[i]))
-                binding = &s->bindings[j];
-        if (!binding || !lock_interface(binding, interfaces[i]))
+        for (size_t j = 0; j < binding_count; j++)
+            if (!strcmp(bindings[j].name, delta.devices[i]))
+                binding = &bindings[j];
+        if (!binding)
             return false;
+        if (!lock_interface(binding, interfaces[i])) {
+            if (binding->five_ghz || strcmp(binding->ssid, "UniCube Options Pilot") ||
+                access("/sys/class/net/br-lan/brif/uc-test1", F_OK))
+                return false;
+            strcpy(interfaces[i], "uc-test1");
+        }
         args[count++] = interfaces[i];
         args[count++] = delta.added & bit ? "add" : "remove";
         args[count++] = delta.mac;
@@ -1042,6 +1191,44 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
         return false;
     sync();
     return !unlink(LOCK_PENDING);
+}
+
+/* Key-only pushes leave the verified WLAN and network inventory unchanged. */
+static void remove_ssh_key_rows(char *config)
+{
+    static const char prefix[] = "sshd.auth.key.";
+    char *out = config;
+    for (char *line = config; *line;) {
+        size_t length = strcspn(line, "\n");
+        length += line[length] == '\n';
+        if (length < sizeof(prefix) - 1 || memcmp(line, prefix, sizeof(prefix) - 1)) {
+            memmove(out, line, length);
+            out += length;
+        }
+        line += length;
+    }
+    *out = '\0';
+}
+
+static bool ssh_key_only_scope(const char *baseline, const char *config)
+{
+    char *previous = read_baseline(WLAN_SNAPSHOT);
+    if (!previous)
+        previous = strdup(baseline);
+    char *incoming = strdup(config);
+    bool match = false;
+    if (previous && incoming) {
+        remove_ssh_key_rows(previous);
+        remove_ssh_key_rows(incoming);
+        ignore_display_name(previous);
+        ignore_display_name(incoming);
+        normalize_auto_power(previous);
+        normalize_auto_power(incoming);
+        match = uc_config_scope(previous, incoming, NULL, 0, NULL);
+    }
+    free(incoming);
+    free(previous);
+    return match;
 }
 
 static unsigned apply_reply(struct session *s, const char *path, bool enroll,
@@ -1133,7 +1320,17 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
             if (baseline) {
                 char *before = read_baseline(baseline);
                 char old[33], key[65], version[64];
-                if (attest) {
+                if (attest && before && *config && uc_aircube_ac() &&
+                    !access("/etc/unicube/controller-ssh-keys", F_OK) &&
+                    managed_version(root, mgmt, baseline, version) &&
+                    ssh_key_only_scope(before, config)) {
+                    *pilot_passed = scoped_helper(helper, "--attest-lock-wlans", NULL) &&
+                        !uc_ssh_keys_apply(config, "/etc/dropbear/authorized_keys");
+                    if (*pilot_passed)
+                        memcpy(s->cfgversion, version, 17);
+                    fprintf(stderr, "UniCube controller SSH keys %s\n",
+                            *pilot_passed ? "verified" : "rejected or failed");
+                } else if (attest) {
                     const char *name = preview;
                     const char *radio = five_ghz ? "wifi1" : "wifi0";
                     const char *method = five_ghz ? "--attest-5ghz" : "--attest";

@@ -7,11 +7,11 @@ helper=/usr/libexec/unicube-lab/lock-ap-live.sh
 
 valid() {
     case "$1:$2" in
-        phy[01]-ap[0-9]:add|phy[01]-ap[0-9]:remove) ;;
+        phy[01]-ap[0-9]:add|phy[01]-ap[0-9]:remove|uc-test1:add|uc-test1:remove) ;;
         *) return 1 ;;
     esac
-    awk -v iface="$1" '$1 == iface { count++ } END { exit count != 1 }' \
-        /etc/unicube/wireless-cutover/interfaces &&
+    { [ "$1" = uc-test1 ] || awk -v iface="$1" '$1 == iface { count++ } END { exit count != 1 }' \
+        /etc/unicube/wireless-cutover/interfaces; } &&
     [ "$3" != 00:00:00:00:00:00 ] &&
         printf '%s\n' "$3" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
 }
@@ -28,6 +28,7 @@ case "${1:-}" in
             [ -z "$rest" ] && valid "$iface" "$action" "$mac" || exit 1
         done <"$state"
         while read -r iface action mac; do
+            if [ "$iface" = uc-test1 ] && [ ! -S /var/run/hostapd/uc-test1 ]; then continue; fi
             "$helper" "$iface" "$action" "$mac"
         done <"$state"
         ;;
