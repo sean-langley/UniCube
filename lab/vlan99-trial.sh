@@ -2,10 +2,18 @@
 # Fixed AirCube AC lab trial. The watchdog removes the transient slot.
 set -eu
 sw() { swconfig dev switch0 "$@"; }
+wan_disabled() {
+    [ -z "$(sw vlan 2 get ports | xargs)" ] &&
+    [ "$(sw port 4 get pvid)" = 0 ] &&
+    [ "$(cat /sys/class/gpio/gpio515/value)" = 0 ] &&
+    [ "$(uci -q get system.poe_passthrough.value)" = 0 ] &&
+    ! uci -q get network.wan >/dev/null &&
+    ! uci -q get network.wan6 >/dev/null
+}
 baseline() {
     [ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ] &&
     [ "$(sw vlan 1 get ports | xargs)" = '0t 2 3 5' ] &&
-    [ "$(sw vlan 2 get ports | xargs)" = '0t 4' ] &&
+    { [ "$(sw vlan 2 get ports | xargs)" = '0t 4' ] || wan_disabled; } &&
     [ "$(sw port 2 get pvid)" = 1 ] &&
     [ "$(sw port 5 get pvid)" = 1 ]
 }
@@ -39,10 +47,18 @@ controller_radio_matches() {
 
 controller_apply() {
     requested=$1
-    [ "$#" = 3 ] || return 1
+    [ "$#" = 4 ] || return 1
+    vid=$4
+    case "$vid" in 0|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]) ;; *) return 1 ;; esac
+    case "$requested" in
+        tagged) [ "$vid" -ge 2 ] && [ "$vid" -le 4094 ] || return 1 ;;
+        default) [ "$vid" = 0 ] || return 1 ;;
+        *) return 1 ;;
+    esac
     marker=/tmp/unicube-controller-port2-vlan99
     flock -x 9
     baseline
+    if [ "$vid" = 2 ]; then wan_disabled || return 1; fi
     controller_radio_matches 0 "$2"
     controller_radio_matches 1 "$3"
     [ -z "$(uci changes network)" ]
@@ -52,8 +68,9 @@ controller_apply() {
     before=$(members)
     before_vid=$(sw vlan 99 get vid)
     if [ -f "$marker" ]; then
-        [ "$before" = '0t 5t' ] && [ "$before_vid" = 99 ] || return 1
-        IFS= read -r original_vid <"$marker"
+        [ "$before" = '0t 5t' ] || return 1
+        read -r original_vid active_vid extra <"$marker"
+        [ -z "$extra" ] && [ "$before_vid" = "${active_vid:-99}" ] || return 1
         case "$original_vid" in ''|*[!0-9]*) return 1 ;; esac
     else
         [ -z "$before" ] || return 1
@@ -62,9 +79,18 @@ controller_apply() {
 
     attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
     "$attest" --attest-wlans
-    case "$requested:$before" in
-        'tagged:0t 5t'|default:) return 0 ;;
-    esac
+    if [ "$requested" = tagged ]; then
+        # Slot 99 is our transaction slot. Refuse a VID already in use elsewhere.
+        inventory=$(sw show)
+        printf '%s\n' "$inventory" | awk -v wanted="$vid" '
+            /^VLAN [0-9]+:/ { slot = $2 + 0; seen = 1 }
+            seen && $1 == "vid:" && $2 == wanted && slot != 99 { conflict = 1 }
+            END { exit (!seen || conflict) }
+        ' || return 1
+        if [ "$before" = '0t 5t' ] && [ "$before_vid" = "$vid" ]; then return 0; fi
+    elif [ -z "$before" ]; then
+        return 0
+    fi
 
     umask 077
     pending=$(mktemp "$marker.XXXXXX")
@@ -74,8 +100,8 @@ controller_apply() {
         if [ "$rc" != 0 ]; then
             if ! { sw vlan 99 set ports "$before" &&
                    sw vlan 99 set vid "$before_vid" && sw set apply &&
-                   baseline && [ "$(members)" = "$before" ]; }; then
-                logger -t unicube "Port 2 VLAN 99 switch rollback failed"
+                   baseline && [ "$(sw vlan 99 get vid)" = "$before_vid" ] && [ "$(members)" = "$before" ]; }; then
+                logger -t unicube "Port 2 tagged VLAN switch rollback failed"
             fi
         fi
         rm -f "$pending"
@@ -84,12 +110,12 @@ controller_apply() {
     trap 'exit 1' HUP INT TERM
 
     if [ "$requested" = tagged ]; then
-        printf '%s\n' "$original_vid" >"$pending"
-        sw vlan 99 set vid 99
+        printf '%s %s\n' "$original_vid" "$vid" >"$pending"
+        sw vlan 99 set vid "$vid"
         sw vlan 99 set ports '0t 5t'
         sw set apply
         baseline
-        [ "$(sw vlan 99 get vid)" = 99 ]
+        [ "$(sw vlan 99 get vid)" = "$vid" ]
         [ "$(members)" = '0t 5t' ]
         "$attest" --attest-wlans
         mv "$pending" "$marker"
@@ -106,8 +132,8 @@ controller_apply() {
 }
 
 case "${1:-trial}" in
-controller-tagged) controller_apply tagged "${2:-}" "${3:-}"; exit ;;
-controller-default) controller_apply default "${2:-}" "${3:-}"; exit ;;
+controller-tagged) controller_apply tagged "${2:-}" "${3:-}" "${4:-99}"; exit ;;
+controller-default) controller_apply default "${2:-}" "${3:-}" "${4:-0}"; exit ;;
 health) health; exit ;;
 confirm)
     flock -x 9

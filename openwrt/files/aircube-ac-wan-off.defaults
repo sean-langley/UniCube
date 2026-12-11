@@ -1,0 +1,46 @@
+#!/bin/sh
+# Run before networking on fresh installs and settings-preserving upgrades.
+set -eu
+[ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ] || exit 0
+[ -z "$(uci changes network)" ] && [ -z "$(uci changes system)" ]
+
+set_poe_off() {
+    uci set system.poe_passthrough=gpio_switch
+    uci set 'system.poe_passthrough.name=PoE Passthrough'
+    uci set system.poe_passthrough.gpio_pin=515
+    uci set system.poe_passthrough.value=0
+    uci commit system
+}
+set_poe_off
+
+# Match the stock WAN VLAN by both its VID and physical port membership.
+wan_sections=$(uci show network | sed -n 's/^network\.\([^=]*\)=switch_vlan$/\1/p')
+for section in $wan_sections; do
+    key=network.$section
+    [ "$(uci -q get "$key.device")" = switch0 ] || continue
+    [ "$(uci -q get "$key.vlan")" = 2 ] || continue
+    case "$(uci -q get "$key.vid" || printf 2)" in 2) ;; *) continue ;; esac
+    case "$(uci -q get "$key.ports")" in
+        '4 0t'|'0t 4') uci delete "$key"; break ;;
+    esac
+done
+for iface in wan wan6; do
+    if [ "$(uci -q get "network.$iface.device" || true)" = eth0.2 ]; then
+        uci delete "network.$iface"
+    fi
+done
+if [ -n "$(uci changes network)" ]; then
+    protected=/etc/unicube/wireless-cutover/protected.sha
+    if [ -f "$protected" ]; then
+        if ! sha256sum -c "$protected" >/dev/null; then
+            uci revert network
+            exit 1
+        fi
+    fi
+    uci commit network
+    if [ -f "$protected" ]; then
+        tmp=$(mktemp "${protected}.XXXXXX")
+        { sha256sum /etc/config/network; awk '$2 != "/etc/config/network"' "$protected"; } >"$tmp"
+        mv "$tmp" "$protected"
+    fi
+fi

@@ -1150,7 +1150,8 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                     bool lock_restore = false;
                     *pilot_passed = before && managed_version(root, mgmt, baseline, version);
                     if (*pilot_passed && !five_ghz && comparison && uc_aircube_ac()) {
-                        enum uc_port2_vlan99 vlan = uc_port2_vlan99_request(comparison);
+                        unsigned tagged_vid;
+                        enum uc_port2_vlan99 vlan = uc_port2_tagged_vlan_request(comparison, &tagged_vid);
                         bool active = !access("/tmp/unicube-controller-port2-vlan99", F_OK);
                         int rssi[2];
                         if (vlan == UC_PORT2_VLAN_INVALID) {
@@ -1158,7 +1159,7 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             *pilot_passed = false;
                         } else if ((active || strstr(comparison, "switch.vlan.status=enabled")) &&
                                  port_vlan_scope(baseline, comparison, rssi)) {
-                            snprintf(pilot_ssid, sizeof(pilot_ssid), "%d:%d", rssi[1], rssi[0]);
+                            snprintf(pilot_ssid, sizeof(pilot_ssid), "%d:%d:%u", rssi[1], rssi[0], tagged_vid);
                             second = vlan == UC_PORT2_VLAN_TAGGED ?
                                 "--management-port2-tagged" : "--management-port2-default";
                         } else if (active || vlan == UC_PORT2_VLAN_TAGGED)

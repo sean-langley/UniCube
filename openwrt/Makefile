@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=unicube
 PKG_VERSION:=0.2.2
-PKG_RELEASE:=59
+PKG_RELEASE:=37
 PKG_LICENSE:=GPL-2.0-or-later
 PKG_LICENSE_FILES:=LICENSE
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
@@ -37,10 +37,11 @@ define Build/Compile
 endef
 
 define Package/unicube/install
-	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/config $(1)/etc/init.d $(1)/lib/upgrade/keep.d $(1)/usr/libexec/unicube-lab
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/config $(1)/etc/init.d $(1)/etc/uci-defaults $(1)/lib/upgrade/keep.d $(1)/usr/libexec/unicube-lab
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/unicube $(1)/usr/sbin/unicube
 	$(INSTALL_CONF) ./files/unicube.config $(1)/etc/config/unicube
 	$(INSTALL_DATA) ./files/keep-unicube $(1)/lib/upgrade/keep.d/unicube
+	$(INSTALL_BIN) ./files/aircube-ac-wan-off.defaults $(1)/etc/uci-defaults/99-unicube-aircube-ac-wan-off
 	$(INSTALL_BIN) ./files/unicube.init $(1)/etc/init.d/unicube
 	$(INSTALL_BIN) ./files/unicube-isolation.init $(1)/etc/init.d/unicube-isolation
 	$(INSTALL_BIN) ./files/unicube-steering.init $(1)/etc/init.d/unicube-steering

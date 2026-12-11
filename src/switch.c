@@ -31,15 +31,17 @@ bool uc_aircube_ac(void)
     return match;
 }
 
-/* Bound the accepted protocol subset to the verified Port 2 trial. */
-enum uc_port2_vlan99 uc_port2_vlan99_request(const char *config)
+/* Parse a single tagged VLAN on Port 2 while preserving native VLAN 1. */
+enum uc_port2_vlan99 uc_port2_tagged_vlan_request(const char *config, unsigned *tagged_vid)
 {
     enum { SLOTS = 32 };
     unsigned vids[SLOTS + 1] = {0};
-    bool defaults_seen[SLOTS + 1] = {0}, row_status_seen[SLOTS + 1] = {0};
+    enum { DEFAULT_NONE, DEFAULT_TAGGED, DEFAULT_UNTAGGED } defaults[SLOTS + 1] = {0};
+    bool row_status_seen[SLOTS + 1] = {0};
     bool switch_status_seen = false;
     enum { NONE, TAGGED, UNTAGGED, EXCLUDE } mode[SLOTS + 1] = {0};
     bool enabled = false, status_seen = false, override = false, pvid_seen = false;
+    *tagged_vid = 0;
     if (!config)
         return UC_PORT2_VLAN_INVALID;
 
@@ -54,6 +56,11 @@ enum uc_port2_vlan99 uc_port2_vlan99_request(const char *config)
                 return UC_PORT2_VLAN_INVALID;
             memcpy(row, config, len);
             row[len] = 0;
+            /* scanf's unsigned conversion also accepts signs and whitespace. */
+            if (strpbrk(row, " +\t\r\v\f") &&
+                (!strncmp(row, "switch.vlan.", 12) ||
+                 (!strncmp(row, "switch.port.", 12) && strstr(row, ".pvid"))))
+                return UC_PORT2_VLAN_INVALID;
             if (!strncmp(row, "switch.vlan.status=", 19)) {
                 if (status_seen || (strcmp(row + 19, "enabled") && strcmp(row + 19, "disabled")))
                     return UC_PORT2_VLAN_INVALID;
@@ -65,10 +72,10 @@ enum uc_port2_vlan99 uc_port2_vlan99_request(const char *config)
                 switch_status_seen = true;
             } else if (sscanf(row, "switch.vlan.%4u.mode=%15[a-z]%n", &slot, word, &end) == 2 &&
                        end == (int)len) {
-                if (!slot || slot > SLOTS || defaults_seen[slot] ||
+                if (!slot || slot > SLOTS || defaults[slot] ||
                     (strcmp(word, "tagged") && strcmp(word, "untagged")))
                     return UC_PORT2_VLAN_INVALID;
-                defaults_seen[slot] = true;
+                defaults[slot] = !strcmp(word, "tagged") ? DEFAULT_TAGGED : DEFAULT_UNTAGGED;
             } else if (sscanf(row, "switch.vlan.%4u.status=%15[a-z]%n", &slot, word, &end) == 2 &&
                        end == (int)len) {
                 if (!slot || slot > SLOTS || row_status_seen[slot] || strcmp(word, "enabled"))
@@ -108,21 +115,40 @@ enum uc_port2_vlan99 uc_port2_vlan99_request(const char *config)
         config += len + (config[len] == '\n');
     }
 
+    for (unsigned slot = 1; slot <= SLOTS; slot++) {
+        if ((defaults[slot] || row_status_seen[slot]) && !vids[slot])
+            return UC_PORT2_VLAN_INVALID;
+        if (defaults[slot] && defaults[slot] != (vids[slot] == 1 ? DEFAULT_UNTAGGED : DEFAULT_TAGGED))
+            return UC_PORT2_VLAN_INVALID;
+    }
     if (!override)
         return pvid_seen ? UC_PORT2_VLAN_INVALID : UC_PORT2_VLAN_DEFAULT;
     if (!enabled)
         return UC_PORT2_VLAN_INVALID;
 
-    bool native = false, tagged = false;
+    bool native = false;
+    unsigned tagged = 0;
     for (unsigned slot = 1; slot <= SLOTS; slot++) {
         if (vids[slot] == 1 && mode[slot] == UNTAGGED)
             native = true;
-        else if (vids[slot] == 99 && mode[slot] == TAGGED)
-            tagged = true;
+        else if (vids[slot] > 1 && mode[slot] == TAGGED && !tagged)
+            tagged = vids[slot];
         else if ((vids[slot] && mode[slot] != EXCLUDE) || (!vids[slot] && mode[slot]))
             return UC_PORT2_VLAN_INVALID;
     }
-    return native && tagged ? UC_PORT2_VLAN_TAGGED : UC_PORT2_VLAN_INVALID;
+    if (!native || !tagged)
+        return UC_PORT2_VLAN_INVALID;
+    *tagged_vid = tagged;
+    return UC_PORT2_VLAN_TAGGED;
+}
+
+enum uc_port2_vlan99 uc_port2_vlan99_request(const char *config)
+{
+    unsigned tagged_vid;
+    enum uc_port2_vlan99 result = uc_port2_tagged_vlan_request(config, &tagged_vid);
+    if (result == UC_PORT2_VLAN_TAGGED && tagged_vid != 99)
+        return UC_PORT2_VLAN_INVALID;
+    return result;
 }
 
 static void read_link(struct switch_port *port)

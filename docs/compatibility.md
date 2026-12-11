@@ -10,14 +10,16 @@ Target: Bedroom AP, airCube AC, OpenWrt 25.12.6, ath79/generic. Status applies t
 | SSID rename | Partially supported | Options Pilot verified from UniFi. Shared native helper verified locally on Bedroom AP. |
 | Single-band, dual-band, and batch creation | Partially supported | The full r36 image created and paused VASM on both radios from UniFi. A direct helper test created and removed two distinct SSIDs across three BSSes. A temporary r37 diagnostic agent on the r36 firmware confirmed one UniFi push created two distinct SSIDs and a second push removed both. |
 | WLAN Pause and Resume | Partially supported | r35 resumed and paused the Bedroom-only VASM WLAN from UniFi, removing its OpenWrt section on Pause. Removal is guarded against surviving BSS renumbering and saved client-lock conflicts. |
-| WPA2 Personal | Partially supported | Verified on Options Pilot and production WLANs. Complete generic provisioning matrix still pending. |
-| WPA3 Personal and mixed WPA2/WPA3 | Partially supported | SAE authentication and four-way handshake observed on Options Pilot. Two-band client authentication and batch confirmation still pending. |
+| WPA2 Personal | Verified on both bands | Earlier 2.4 GHz association passed. On installed r59 a wired Pi completed WPA2-PSK with CCMP on a locally provisioned 5 GHz WPA2-only BSS. |
+| WPA3 Personal only | Verified on both bands | Fresh SAE with required PMF passed on the 2.4 GHz Options Pilot on r56 and on a locally provisioned 5 GHz test BSS on r59. |
+| Mixed WPA2/WPA3 Personal | Both authentication paths verified on both bands | Earlier 2.4 GHz tests observed WPA2-PSK and SAE. Installed r59 verified SAE and WPA2-PSK in separate 5 GHz trials on locally provisioned mixed BSSes. The explicit WPA2 supplicant profile passed with optional PMF and with PMF disabled. |
 | PMF, hidden SSID, DTIM and U-APSD | Partially supported | Options Pilot live verification exists. Shared creation maps fields and checks generated hostapd configuration. |
 | 802.11k and BSS Transition | Partially supported | Shared creation maps and validates both. r28 enables missing BSS Transition support in basic wpad. r30 accepted the controller push for VASM with the shared helper’s hostapd option verification. Independent client roaming tests remain pending. |
 | Radio channel, width and transmit power | Partially supported | Earlier hardware trials covered selected channel, width and 12 dBm cases. Firmware, regulatory and driver constraints limit coverage. |
 | Radio-wide Minimum RSSI | Verified on installed r55 | Installed r54 acknowledged 5 GHz enable and disable. A temporary r54 candidate acknowledged a 2.4 GHz-only push. Installed r55 acknowledged combined-band enable and disable and restored Options Pilot. Local hardware trials verified client rejection on both radios and 5 GHz recovery. A forced dual-radio failure restored both saved and live thresholds. |
 | Minimum data and beacon rates | Partially supported | Requests are compared against the live radio. VASM and the AC were matched at 12 Mbps during a reversible trial. Independent conflicting per-WLAN rates cannot be applied through the current radio-wide settings. |
-| VLAN handling | Verified for tagged VLAN 99 on Port 2 | Installed r59 applied and removed the explicit UniFi override after post-boot radio convergence. The wired Pi passed three tagged round trips with zero loss. Native VLAN 1, the read-only uplink, wired SSH, enrollment and production WLANs passed. A direct fault-injection trial on Bedroom AP restored the previous slot. Reboot with an active profile restored tagged membership from UniFi and passed tagged traffic. Other VLAN combinations remain open. |
+| VLAN handling | Verified for one tagged VLAN on Port 2 with native VLAN 1 | r59 passed UniFi VLAN 99 apply, tagged Pi traffic, reboot replay and removal. r63 passed UniFi VLAN 2 apply, tagged Pi traffic and removal with WAN and PoE output off. VLAN 2 reboot replay and other IDs remain unverified. |
+| AirCube AC WAN and PoE output | Default off, verified on r63 | After the settings-preserving upgrade, the WAN switch membership and interfaces were absent. The saved setting and live GPIO both read off. Wired SSH, the original enrollment, the three production SSIDs and GbE uplink passed. Jack voltage was not measured. |
 | Band steering | Partially supported | Installed r49 accepted UniFi enable and disable on a Bedroom AP-only dual-band WLAN. The daemon registered only that WLAN's two interfaces and used 1,072 KiB RSS. A disposable local trial with the installed r49 daemon observed a BSS transition request and the Raspberry Pi moving from 2412 to 5180 MHz. The client transition with UniFi-managed steering, reboot persistence, and sustained memory use remain unverified. |
 | Client isolation | Functional | Stock r48 accepted and acknowledged UniFi enable and disable on the Bedroom AP-only 5 GHz test WLAN. A temporary candidate also passed UniFi dual-band enable and disable. Hardware traffic tests verified same-BSS blocking on 2.4 GHz and cross-band blocking and rollback. The closer Pi associated on the isolated 5 GHz BSS. The farther Pi supports channel 36 but did not associate, so two-client same-BSS blocking on 5 GHz is presumed functional and remains unverified. Startup rule replay passed separately. Traffic after a full reboot with isolation active remains unverified. |
 | Lock to AP | Partially supported | Earlier lock and unlock tests passed. New creation parses deny lists and replays saved locks after a reload. Live batch preservation still needs verification. |
@@ -31,8 +33,8 @@ Hostapd reported CCMP for every active BSS in this read-only audit. An active co
 | --- | --- | --- |
 | WPA2 Personal, PMF disabled | Active on Planet Express Ship IOT. | No r30 BSS in this mode sampled. |
 | WPA2 Personal, PMF optional | Active on Options Pilot, offering WPA-PSK and WPA-PSK-SHA256. | No r30 BSS in this mode sampled. |
-| Mixed WPA2/WPA3 | Active on both main and guest production SSIDs. VASM creation also succeeded from UniFi. r37 applied mixed mode to Options Pilot with optional PMF. The Raspberry Pi completed WPA2-PSK and received a DHCPv4 ACK. Hostapd logged SAE and a completed four-way handshake during the iPhone mixed-mode trial. | Active on both main and guest production SSIDs. A dual-band UniFi push created VASM with mixed security on the full r36 image. On r38, hostapd reported an active station using SAE (AKM 00-0f-ac-8) on the 5 GHz production BSS after reboot. A controlled association on a scoped 5 GHz test WLAN remains open. |
-| WPA3 Personal only | r37 applied SAE-only and required PMF from UniFi on Options Pilot. On r38, hostapd logged a fresh SAE authentication and completed four-way handshake on the SAE-only pilot, with the active station reporting SAE (AKM 00-0f-ac-8). | r36 installed helper created a live SAE/CCMP BSS with required PMF in the same transaction. Fresh r36 association remains unverified. |
+| Mixed WPA2/WPA3 | Active on both main and guest production SSIDs. VASM creation also succeeded from UniFi. r37 applied mixed mode to Options Pilot with optional PMF. The Raspberry Pi completed WPA2-PSK and received a DHCPv4 ACK. Hostapd logged SAE and a completed four-way handshake during the iPhone mixed-mode trial. | Active on both main and guest production SSIDs. A dual-band UniFi push created VASM with mixed security on the full r36 image. On r38, hostapd reported an active station using SAE (AKM 00-0f-ac-8) on the 5 GHz production BSS after reboot. On r59, the local helper provisioned a scoped WLAN and fresh SAE and explicit WPA2-PSK associations passed. |
+| WPA3 Personal only | r37 applied SAE-only and required PMF from UniFi on Options Pilot. On r38, hostapd logged a fresh SAE authentication and completed four-way handshake on the SAE-only pilot, with the active station reporting SAE (AKM 00-0f-ac-8). | r36 installed helper created a live SAE/CCMP BSS with required PMF in the same transaction. Fresh SAE with required PMF passed with a locally provisioned WLAN on r59. |
 | WPA2 Enterprise | Fresh EAP-TLS passed on installed r45 using the local helper. | Installed r45 accepted UniFi create and remove pushes on channel 36 at 80 MHz. A closer wired Pi completed fresh EAP-TLS at 5180 MHz after the lab RADIUS secret was synchronized. |
 | WPA3 Enterprise and WPA2/WPA3 Enterprise transition | Fresh r45 EAP-TLS passed on WPA3-only with required PMF and on mixed mode with each AKM forced in turn. The tests used the local helper. UniFi provisioning remains unverified. | The installed r44 helper created, renamed and removed WPA3-only and mixed BSSes and verified the offered AKMs. Installed r45 accepted and acknowledged UniFi creation and removal of both modes on Bedroom AP. Hostapd reported WPA-EAP-SHA256 in WPA3-only and both AKMs in mixed mode. Fresh EAP-TLS passed on r45 with WPA3-only and with each mixed-mode AKM. Those handshakes used local helper-provisioned BSSes. |
 
@@ -61,4 +63,39 @@ timed out. A separate retry set a unique locally administered BSSID
 on the disposable WLAN. The Pi then completed SAE at 5180 MHz with PMF
 active. Its WPA2-only attempt still timed out. The original wireless,
 management and enrollment checksums and production WLANs were verified
-after removal. Live production BSSID duplication remains open.
+after removal. Installed r58 and r59 fixed the live production BSSID duplication.
+
+Installed r59 repeated the disposable 5 GHz mixed-mode test using its
+automatic, unique BSSID. The wired Pi completed SAE at 5180 MHz with PMF
+active. The WPA2-only profile still timed out against the same BSS, so
+the r56 duplicate BSSID does not account for that remaining failure.
+Cleanup matched the original wireless, management and enrollment
+checksums. Production WLAN attestation and GbE link checks passed.
+
+The same Pi and 5 GHz BSSID completed WPA2-PSK on a disposable WPA2-only
+r59 WLAN at 5180 MHz with CCMP. The Pi retained its wired route.
+This isolates the observed WPA2 failure to the mixed-mode test setup.
+The disposable WLAN was removed and the original configuration,
+production WLAN attestation and GbE checks passed.
+
+Installed r59 also passed a fresh WPA3-only Personal authentication on
+a disposable 5 GHz BSS. The wired Pi reported SAE, required PMF and
+COMPLETED at 5180 MHz. Hostapd advertised SAE and CCMP. The local
+helper provisioned this BSS. Cleanup restored the saved configuration
+and verified production WLANs and the GbE uplink.
+
+A later r59 retest bypassed NetworkManager's security selection by
+creating a temporary supplicant profile containing only WPA-PSK, RSN,
+and optional PMF. The wired Pi completed WPA2-PSK in mixed mode at
+5180 MHz on the expected BSSID. The earlier NetworkManager profile
+with optional PMF had selected SAE instead. This verifies both
+authentication paths on the 5 GHz mixed configuration across separate
+r59 trials. The WPA2 test used a locally provisioned disposable WLAN.
+Cleanup preserved the original configuration and production WLANs.
+
+Installed r59 also passed an explicit WPA-PSK association on the
+5 GHz mixed-mode lab BSS with client PMF disabled. The Pi reported
+WPA2-PSK and COMPLETED at 5180 MHz on the expected BSSID, with no PMF
+flag. Its management route remained on eth0. The local test helper
+removed the BSS, restored the initial configuration checksums, and
+passed production WLAN and GbE verification.

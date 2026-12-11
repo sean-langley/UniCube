@@ -94,8 +94,9 @@ case "${1:-}" in
     --attest-five|--attest-lock-wlans|--attest-wlans) exec "$attest" "$1" ;;
     --management-port2-tagged|--management-port2-default)
         [ "$#" = 2 ]
-        case "$2" in *:*) ;; *) exit 2 ;; esac
-        exec /usr/libexec/unicube-lab/vlan99-trial.sh "controller-${1#--management-port2-}" "${2%:*}" "${2#*:}" ;;
+        case "$2" in *:*:*) ;; *) exit 2 ;; esac
+        radios=${2%:*}
+        exec /usr/libexec/unicube-lab/vlan99-trial.sh "controller-${1#--management-port2-}" "${radios%:*}" "${radios#*:}" "${2##*:}" ;;
     --remove-vlan99)
         /usr/libexec/unicube-lab/vlan99-trial.sh remove
         exec "$attest" --attest-wlans

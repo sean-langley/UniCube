@@ -508,3 +508,10 @@ The Port VLAN toggle returned to off and Bedroom AP showed Online.
 Management, SSH and enrollment checksums, production WLANs and GbE
 were verified again. Agent RSS during the replay check was 1,592 KiB,
 with a 1,860 KiB peak and 10,328 KiB available system memory.
+
+At 16 minutes after the r59 VLAN replay reboot, the same agent PID
+observed at seven minutes remained active through the disposable
+5 GHz security trials. RSS was 1,612 KiB with a 1,864 KiB peak.
+The kernel log contained no OOM events. The original network,
+Dropbear and enrollment checksums matched, the test VLAN slot was
+empty, and production WLAN and GbE checks passed.
