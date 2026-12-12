@@ -162,10 +162,13 @@ static bool compare_config(const char *before, const char *after, struct uc_lock
             continue;
         }
         const struct entry *entry = cmp < 0 ? &old[i++] : &new[j++];
-        if (delta && delta->mac[0] && strcmp(delta->mac, entry->mac))
-            goto done;
         if (delta) {
-            memcpy(delta->mac, entry->mac, sizeof(delta->mac));
+            if (delta->count == UC_LOCK_CHANGES)
+                goto done;
+            struct uc_lock_change *change = &delta->changes[delta->count++];
+            memcpy(change->mac, entry->mac, sizeof(change->mac));
+            change->row = entry->row;
+            change->add = cmp > 0;
             unsigned *mask = cmp < 0 ? &delta->removed : &delta->added;
             *mask |= 1u << (entry->row - 1);
         }

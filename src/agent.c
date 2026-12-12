@@ -1145,7 +1145,7 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
      * entries when falling back to the WLAN snapshot, preserving old locks. */
     if (!valid && wlan)
         valid = lock_delta_with_live_rssi(wlan, incoming, &delta) &&
-            delta.added && !delta.removed;
+            ((delta.added && !delta.removed) || live_wlan_acls_match(wlan, 2));
     free(wlan);
     free(previous);
     free(base);
@@ -1157,7 +1157,7 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
     struct uc_wlan_binding bindings[UC_MAX_WLANS];
     size_t binding_count = uc_wlan_bindings(incoming, bindings);
     char interfaces[8][16];
-    char *args[27] = {"/usr/libexec/unicube-lab/lock-ap-state.sh", "batch"};
+    char *args[3 + 3 * UC_LOCK_CHANGES] = {"/usr/libexec/unicube-lab/lock-ap-state.sh", "batch"};
     size_t count = 2;
     for (unsigned i = 0; i < 8; i++) {
         unsigned bit = 1u << i;
@@ -1175,10 +1175,22 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
                 return false;
             strcpy(interfaces[i], "uc-test1");
         }
-        args[count++] = interfaces[i];
-        args[count++] = delta.added & bit ? "add" : "remove";
-        args[count++] = delta.mac;
     }
+    for (size_t i = 0; i < delta.count; i++) {
+        struct uc_lock_change *change = &delta.changes[i];
+        args[count++] = interfaces[change->row - 1];
+        args[count++] = change->add ? "add" : "remove";
+        args[count++] = change->mac;
+    }
+    size_t clients = 0;
+    for (size_t i = 0; i < delta.count; i++) {
+        size_t j = 0;
+        while (j < i && strcmp(delta.changes[i].mac, delta.changes[j].mac))
+            j++;
+        clients += i == j;
+    }
+    fprintf(stderr, "UniCube Lock to AP batch: %zu clients, %zu changes\n",
+            clients, delta.count);
     char *saved = strdup(incoming);
     if (!saved)
         return false;

@@ -3,8 +3,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+enum { UC_LOCK_CHANGES = 512 };
+struct uc_lock_change { char mac[18]; unsigned row; bool add; };
 struct uc_lock_delta {
-    char mac[18];
+    struct uc_lock_change changes[UC_LOCK_CHANGES];
+    size_t count;
     unsigned added;
     unsigned removed;
     char devices[8][24];

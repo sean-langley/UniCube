@@ -35,26 +35,25 @@ case "${1:-}" in
     update|batch)
         mode=$1
         shift
-        [ "$#" -ge 3 ] && [ "$#" -le 24 ] && [ "$(($# % 3))" = 0 ]
+        [ "$#" -ge 3 ] && [ "$#" -le 1536 ] && [ "$(($# % 3))" = 0 ]
         [ "$mode" = batch ] || [ "$#" = 3 ]
         [ ! -L "$state" ] && { [ ! -e "$state" ] || [ -f "$state" ]; }
         work=$(mktemp -d "$state.XXXXXX")
         trap 'rm -rf "$work"' EXIT
-        client=$3
         while [ "$#" -gt 0 ]; do
-            valid "$1" "$2" "$3" && [ "$3" = "$client" ] || exit 1
+            valid "$1" "$2" "$3" || exit 1
             printf '%s %s %s\n' "$1" "$2" "$3"
             shift 3
         done >"$work/plan"
-        awk 'seen[$1]++ {exit 1}' "$work/plan"
+        awk 'seen[$1 FS $3]++ {exit 1}' "$work/plan"
+        exec 9>>/tmp/unicube-management.lock
+        flock -x 9
         if [ -f "$state" ]; then
             awk 'NR==FNR {replace[$1 FS $3]=1; next} !($1 FS $3 in replace)' \
                 "$work/plan" "$state" >"$work/next"
         fi
         cat "$work/plan" >>"$work/next"
 
-        exec 9>>/tmp/unicube-management.lock
-        flock -x 9
         export UNICUBE_LOCK_HELD=1
         while read -r iface action mac; do
             current=$("$helper" "$iface" status "$mac")
@@ -65,14 +64,14 @@ case "${1:-}" in
         : >"$work/attempted"
         rollback() {
             while read -r iface action mac; do
-                if grep -Fxq "$iface" "$work/attempted"; then
+                if grep -Fxq "$iface $mac" "$work/attempted"; then
                     "$helper" "$iface" "$action" "$mac" ||
                         echo "Client ACL restore failed on $iface" >&2
                 fi
             done <"$work/prior"
         }
         while read -r iface action mac; do
-            printf '%s\n' "$iface" >>"$work/attempted"
+            printf '%s %s\n' "$iface" "$mac" >>"$work/attempted"
             if ! "$helper" "$iface" "$action" "$mac"; then rollback; exit 1; fi
         done <"$work/plan"
         if ! mv -f "$work/next" "$state"; then rollback; exit 1; fi

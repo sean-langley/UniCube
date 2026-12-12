@@ -1,4 +1,4 @@
-# UniCube 0.3.1
+# UniCube 0.3.2
 
 UniCube brings UniFi management to the Ubiquiti airCube AC running OpenWrt. It uses a small native C agent and presents the device to UniFi Network as an **AC In-Wall (UAP-AC-IW)**. That model gives the closest match to the usable Ethernet layout and lets the airCube sit alongside genuine UniFi APs in the same site.
 
@@ -36,7 +36,7 @@ Use OpenWrt sysupgrade for future UniCube upgrades. UniFi can display an AC In-W
 | Minimum data and beacon rates | Partial | Shared radio rate policy. The 2.4 GHz 12 Mbps preset was observed over the air in earlier testing. Independent, conflicting per-SSID rates are outside supported provisioning. |
 | 802.11k/v and band steering | Partial | Controller toggles and a local 2.4-to-5 GHz transition passed separately. A controller-managed client transition and persistence have limited coverage. |
 | Client isolation | Partial | Same-BSS 2.4 GHz and cross-band traffic blocking passed. Two-client same-BSS traffic on 5 GHz remains unverified. |
-| Lock to AP | Verified in tested cases | Enabled by default. Lock, reboot replay, and unlock passed. Preservation across arbitrary WLAN batches has limited coverage. |
+| Lock to AP | Multi-client batch and reboot verified | The patched agent applied one controller push with 21 lock removals for three clients. Bedroom AP booted the full v0.3.2 image with identical saved lock files, and all 33 saved actions matched live hostapd and its generated deny lists. Combined lock and unrelated WLAN edits have limited coverage. |
 | UniFi SSH public keys | Verified with replay | Enabled by default. On Bedroom AP running v0.3.1, authenticated replay with an isolated key file verified default add and removal, the local opt-out, and re-enabling after removing the opt-out marker. Live controller delivery remains unverified. |
 | UniFi firmware installation | Unsupported | UniCube can record the offered compatibility version. Firmware installation uses OpenWrt sysupgrade. |
 | Custom UniFi product model and icon | Unsupported | The controller uses the AC In-Wall model name and icon. |
