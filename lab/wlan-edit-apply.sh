@@ -177,6 +177,7 @@ wait_live() {
 
 pilot=/tmp/unicube-options-pilot/pilot/second.conf
 pilot_active=0
+remove_pilot=0
 [ ! -L /sys/class/net/br-lan/brif/uc-test1 ] || pilot_active=1
 stage_pilot_beacon() {
     [ "$pilot_active" = 1 ] && [ -f "$pilot" ] && [ ! -L "$pilot" ]
@@ -267,6 +268,10 @@ rollback() {
     if [ -f "$work/pilot.original" ]; then
         rm -f "$pilot.unicube-new"
         cp -p "$work/pilot.original" "$pilot" || return 1
+    fi
+    if [ -f "$work/locks.original" ]; then
+        rm -f /etc/unicube/client-locks.unicube-new
+        cp -p "$work/locks.original" /etc/unicube/client-locks || return 1
     fi
     cp -p "$work/wireless" /etc/config/wireless &&
     cp -p "$work/wireless" "$root/candidate/wireless" &&
@@ -513,11 +518,24 @@ if [ "$operation" = create ]; then
     uci batch <"$work/create.batch" >/dev/null
 elif [ "$operation" = remove ]; then
     : >"$work/remove.batch"
+    : >"$work/removed-ifaces"
     while IFS='|' read -r band section ssid; do
         case "$section" in uc_*_[25]) ;; *) exit 2 ;; esac
         case "$section" in *[!a-zA-Z0-9_]*) exit 2 ;; esac
         case "$band:$section" in 2g:*_2) radio=radio1 ;; 5g:*_5) radio=radio0 ;; *) exit 2 ;; esac
         [ "$(uci -q get "wireless.$radio.band")" = "$band" ]
+        if [ "$band:$ssid" = '2g:UniCube Options Pilot' ] &&
+           ! uci -q get "wireless.$section" >/dev/null; then
+            stage="legacy pilot identity"
+            [ "$remove_pilot" = 0 ] && [ "$pilot_active" = 1 ]
+            [ -f "$pilot" ] && [ ! -L "$pilot" ]
+            grep -Fxq 'interface=uc-test1' "$pilot"
+            grep -Fxq 'ssid=UniCube Options Pilot' "$pilot"
+            iw dev uc-test1 info | grep -Eq '^[[:space:]]*ssid UniCube Options Pilot$'
+            printf "%s\n" uc-test1 >>"$work/removed-ifaces"
+            remove_pilot=1
+            continue
+        fi
         [ "$(uci -q get "wireless.$section")" = wifi-iface ]
         [ "$(uci -q get "wireless.$section.device")" = "$radio" ]
         [ "$(uci -q get "wireless.$section.network")" = lan ]
@@ -525,16 +543,14 @@ elif [ "$operation" = remove ]; then
         iface=$(awk -v phy="phy${radio#radio}-ap" -v ssid="$ssid" '
             index($1,phy)==1 && substr($0,length($1)+2)==ssid {print $1}' "$work/expected")
         case "$iface" in phy[01]-ap[0-7]) ;; *) exit 2 ;; esac
-        if [ -f /etc/unicube/client-locks ] &&
-            grep -q "^$iface " /etc/unicube/client-locks; then
-            exit 1
-        fi
+        printf '%s\n' "$iface" >>"$work/removed-ifaces"
         awk -v iface="$iface" '$1!=iface' "$work/expected" >"$work/new"
         mv "$work/new" "$work/expected"
         printf 'delete wireless.%s\n' "$section" >>"$work/remove.batch"
         printf '%s\n' "$radio" >>"$work/radios"
     done
-    [ -s "$work/remove.batch" ] && [ -s "$work/expected" ]
+    { [ -s "$work/remove.batch" ] || [ "$remove_pilot" = 1 ]; } &&
+        [ -s "$work/expected" ]
     sort -u "$work/radios" >"$work/sorted"
     mv "$work/sorted" "$work/radios"
     # OpenWrt assigns BSS indices in section order. A surviving BSS
@@ -548,7 +564,14 @@ elif [ "$operation" = remove ]; then
     done <"$work/radios"
     stage=staging
     dirty=1
-    uci batch <"$work/remove.batch" >/dev/null
+    if [ -s "$work/remove.batch" ]; then
+        uci batch <"$work/remove.batch" >/dev/null
+    fi
+    if [ "$remove_pilot" = 1 ]; then
+        stage="legacy pilot removal"
+        ubus -t 5 call hostapd config_remove '{"iface":"uc-test1"}' >/dev/null
+        [ ! -e /sys/class/net/uc-test1 ]
+    fi
 else
     : >"$work/changes"
     while IFS='|' read -r band old mode pmf next next_mode next_pmf isolation_id isolation radius_change steering next_beacon; do
@@ -758,9 +781,25 @@ apply_isolation "$work/expected"
 stage=live-steering
 apply_steering "$work/expected"
 stage=client-lock-replay
+if [ "$operation" = remove ]; then
+    ledger=/etc/unicube/client-locks
+    if [ -e "$ledger" ]; then
+        [ -f "$ledger" ] && [ ! -L "$ledger" ]
+        cp -p "$ledger" "$work/locks.original"
+        awk 'FNR==NR {removed[$1]=1; next} !($1 in removed)' \
+            "$work/removed-ifaces" "$work/locks.original" >"$work/locks.next"
+        cp -p "$ledger" "$ledger.unicube-new"
+        cat "$work/locks.next" >"$ledger.unicube-new"
+        mv -f "$ledger.unicube-new" "$ledger"
+    fi
+fi
 replay_existing_locks
 stage=pilot-restore
-restore_pilot
+if [ "$remove_pilot" = 0 ]; then
+    restore_pilot
+else
+    [ ! -e /sys/class/net/uc-test1 ]
+fi
 if [ -f "$work/pilot.rate" ]; then
     stage=live-pilot-beacon-rate
     radio_config=$pilot

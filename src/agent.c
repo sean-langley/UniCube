@@ -755,7 +755,9 @@ static bool managed_wlan_missing(const char *incoming)
                 break;
             }
         char iface[16];
-        if (!known && lock_interface(&old[i], iface))
+        if (!known && (lock_interface(&old[i], iface) ||
+            (!old[i].five_ghz && !strcmp(old[i].ssid, "UniCube Options Pilot") &&
+             access("/sys/class/net/br-lan/brif/uc-test1", F_OK) == 0)))
             return true;
     }
     return false;
@@ -1006,7 +1008,6 @@ static bool managed_wlan_edit(const char *baseline, const char *incoming, int pi
             saved = locks;
             locks = NULL;
         }
-        free(locks);
     }
     struct uc_lock_delta reordered;
     bool restore_pilot = saved && pilot_pmf < 0 &&
@@ -1035,23 +1036,32 @@ static bool managed_wlan_edit(const char *baseline, const char *incoming, int pi
                                       "wifi0", true, (unsigned)pilot_pmf, "2", true);
         }
     }
-    if (saved && uc_config_scope(saved, incoming, NULL, 0, NULL) &&
+    struct uc_wlan_remove removals[UC_MAX_WLANS];
+    size_t remove = 0;
+    /* The lock snapshot may be newer than the WLAN snapshot. A removal
+     * may use it only if the strict comparison and live survivor ACLs agree. */
+    if (locks && saved && wlan_snapshot_matches_inventory(saved, locks)) {
+        remove = uc_wlan_plan_remove(locks, incoming, removals);
+        if (remove && !live_wlan_acls_match(incoming, pilot_pmf))
+            remove = 0;
+    }
+    free(locks);
+    if (!remove && saved && uc_config_scope(saved, incoming, NULL, 0, NULL) &&
         (!restore_pilot || live_wlan_acls_match(incoming, pilot_pmf))) {
         free(saved);
         return true;
     }
-    if (saved && uc_lock_delta(saved, incoming, &reordered) &&
+    if (!remove && saved && uc_lock_delta(saved, incoming, &reordered) &&
         !(reordered.added | reordered.removed) && live_wlan_acls_match(incoming, pilot_pmf)) {
         fprintf(stderr, "UniCube verified reordered WLAN ACLs against hostapd\n");
         free(saved);
         return true;
     }
-    size_t count = plan_wlan_edits_with_live_rssi(saved ? saved : baseline, incoming, changes);
+    size_t count = remove ? 0 : plan_wlan_edits_with_live_rssi(saved ? saved : baseline, incoming, changes);
     struct uc_wlan_create creations[UC_MAX_WLANS];
-    size_t create = count ? 0 : uc_wlan_plan_create_checked(saved ? saved : baseline, incoming, creations, verify_live_wlan_rates);
-    struct uc_wlan_remove removals[UC_MAX_WLANS];
-    size_t remove = !count && !create && saved ?
-                    uc_wlan_plan_remove(saved, incoming, removals) : 0;
+    size_t create = count || remove ? 0 : uc_wlan_plan_create_checked(saved ? saved : baseline, incoming, creations, verify_live_wlan_rates);
+    if (!remove && !count && !create && saved)
+        remove = uc_wlan_plan_remove(saved, incoming, removals);
     if (!count && !create && !remove) {
         struct uc_lock_delta acl;
         const char *reference = saved ? saved : baseline;

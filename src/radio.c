@@ -195,6 +195,36 @@ struct experience {
     unsigned sum, count;
 };
 
+enum { EXPERIENCE_STATIONS = 32 };
+struct tx_sample {
+    char mac[18], bssid[18];
+    uint64_t packets, retries, failed, uptime;
+};
+static struct tx_sample tx_samples[2][EXPERIENCE_STATIONS];
+static unsigned tx_bank, tx_count[2];
+
+static int recent_tx_score(int score, const struct tx_sample *sample)
+{
+    unsigned previous = tx_bank ^ 1;
+    if (tx_count[tx_bank] < EXPERIENCE_STATIONS)
+        tx_samples[tx_bank][tx_count[tx_bank]++] = *sample;
+    for (unsigned i = 0; i < tx_count[previous]; ++i) {
+        const struct tx_sample *old = &tx_samples[previous][i];
+        if (strcmp(sample->mac, old->mac) || strcmp(sample->bssid, old->bssid))
+            continue;
+        if (sample->uptime < old->uptime || sample->packets < old->packets ||
+            sample->retries < old->retries || sample->failed < old->failed)
+            break;
+        double packets = sample->packets - old->packets;
+        double retries = sample->retries - old->retries;
+        double failed = sample->failed - old->failed;
+        if (packets >= 10 || failed >= 10)
+            return (int)(score * packets / (packets + 0.5 * retries + failed));
+        break;
+    }
+    return score;
+}
+
 static void add_experience(struct json_object *vap, struct json_object *stations,
                            struct experience *band)
 {
@@ -208,17 +238,23 @@ static void add_experience(struct json_object *vap, struct json_object *stations
         int dbm = json_object_get_int(signal);
         if (dbm >= 0)
             continue;
-        /* This is an estimate from signal strength and association-lifetime
-         * TX counters. With no usable TX sample the score is signal-only. */
         int score = dbm >= -55 ? 100 : dbm <= -90 ? 0 : (dbm + 90) * 100 / 35;
-        if (json_object_object_get_ex(station, "tx_packets", &packets) &&
+        struct json_object *mac, *bssid, *uptime;
+        if (json_object_object_get_ex(station, "mac", &mac) &&
+            json_object_object_get_ex(station, "bssid", &bssid) &&
+            json_object_object_get_ex(station, "uptime", &uptime) &&
+            json_object_object_get_ex(station, "tx_packets", &packets) &&
             json_object_object_get_ex(station, "tx_retries", &retries) &&
             json_object_object_get_ex(station, "tx_failed", &failed)) {
-            double sent = (double)json_object_get_uint64(packets);
-            double retry = (double)json_object_get_uint64(retries);
-            double lost = (double)json_object_get_uint64(failed);
-            if (sent >= 10)
-                score = (int)(score * sent / (sent + 0.5 * retry + lost));
+            struct tx_sample sample = {
+                .packets = json_object_get_uint64(packets),
+                .retries = json_object_get_uint64(retries),
+                .failed = json_object_get_uint64(failed),
+                .uptime = json_object_get_uint64(uptime),
+            };
+            snprintf(sample.mac, sizeof(sample.mac), "%s", json_object_get_string(mac));
+            snprintf(sample.bssid, sizeof(sample.bssid), "%s", json_object_get_string(bssid));
+            score = recent_tx_score(score, &sample);
         }
         json_object_object_add(station, "satisfaction", json_object_new_int(score));
         json_object_object_add(station, "satisfaction_real", json_object_new_int(score));
@@ -413,7 +449,9 @@ void uc_radio_stats(struct json_object *root, const char *managed_ssid, const ch
     struct bss rows[UC_MAX_WLANS] = {0};
     size_t length = parse_radios(buffer, radios, rows);
     struct json_object *table = json_object_new_array();
-    unsigned remaining = 32, station_count[2] = {0};
+    tx_bank ^= 1;
+    tx_count[tx_bank] = 0;
+    unsigned remaining = EXPERIENCE_STATIONS, station_count[2] = {0};
     struct experience experience[2] = {0};
     bool complete[2] = {true, true};
     unsigned observed[2] = {0};

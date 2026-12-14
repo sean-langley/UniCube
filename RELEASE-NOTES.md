@@ -1,7 +1,11 @@
-# UniCube v0.3.2
+# UniCube v0.3.4
 
-Fixes a **Getting Ready** stall when UniFi sends Lock to AP changes for multiple clients in one push. UniCube now validates and applies those changes as a batch instead of requiring one client per push.
+Fixes a **Getting Ready** stall after deleting SSIDs in UniFi. UniCube can use the newer Lock to AP snapshot to validate a removal, checks the surviving WLAN deny lists against hostapd, and removes both controller-created WLANs and the legacy Options Pilot through the same rollback guard. It leaves locks on surviving interfaces in place. Removal still refuses layouts that would renumber surviving interfaces.
 
-On Bedroom AP, the patched agent applied UniFi's actual batch of 21 lock removals across three clients. After a wired upgrade to the full v0.3.2 image, the AP returned Online under the same enrollment. Both saved lock files matched their pre-upgrade checksums, and all 33 saved lock actions matched the live hostapd deny lists and generated files. Wired SSH with the existing key, the 1 Gbps full-duplex uplink, and all three production SSIDs passed.
+The live candidate processed one UniFi push that deleted both test SSIDs on Bedroom AP. It returned Online with all three production SSIDs broadcasting, a GbE uplink, wired SSH, and verified client locks.
 
-Use the airCube AC sysupgrade image on a device already running OpenWrt. See the [compatibility matrix](https://github.com/sean-langley/UniCube/blob/v0.3.2/docs/compatibility.md) for tested scenarios and remaining gaps.
+After a wired upgrade to the full v0.3.4 image, Bedroom AP returned Online under the same enrollment. All five production radio interfaces came back, both deleted SSIDs stayed gone, and the existing SSH key, client-lock ledger, and GbE uplink passed post-reboot checks.
+
+This release also updates the Wi-Fi Experience calculation to use recent transmit retries and failures instead of lifetime totals.
+
+Use the airCube AC sysupgrade image on a device already running OpenWrt. See the [compatibility matrix](https://github.com/sean-langley/UniCube/blob/v0.3.4/docs/compatibility.md) for verified scenarios and remaining gaps.
