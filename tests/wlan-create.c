@@ -142,8 +142,23 @@ int main(void)
     assert(!strcmp(plans[1].edit.mode, "mixed") && plans[1].edit.pmf == 1);
     assert(!strcmp(plans[2].edit.mode, "sae") && plans[2].edit.pmf == 2);
     assert(!uc_wlan_plan_create(BASE, BASE SECURITY_BATCH("1"), plans));
+    assert(uc_wlan_plan_create(BASE, BASE DUAL
+           "wireless.2.minrate_cck_rates.status=false\n", plans) == 2);
+    assert(plans[0].edit.cck_disabled && !plans[1].edit.cck_disabled);
+    assert(!uc_wlan_plan_create(BASE, BASE DUAL
+           "wireless.2.minrate_cck_rates.status=false\n"
+           "wireless.2.minrate_cck_rates.status=true\n", plans));
     struct uc_wlan_remove removed[UC_MAX_WLANS];
     assert(uc_wlan_plan_remove(BASE DUAL, BASE, removed) == 2);
+    assert(uc_wlan_plan_create(BASE, BASE DUAL
+           "wireless.2.no2ghz_oui=enabled\n", plans) == 2);
+    assert(plans[0].steering && !plans[1].steering);
+    assert(uc_wlan_plan_remove(BASE DUAL
+           "wireless.2.no2ghz_oui=enabled\n", BASE, removed) == 2);
+    assert(!uc_wlan_plan_create(BASE, BASE DUAL
+           "wireless.3.no2ghz_oui=enabled\n", plans));
+    assert(!uc_wlan_plan_create(BASE, BASE DUAL
+           "wireless.2.no2ghz_oui=unexpected\n", plans));
     assert(!removed[0].five_ghz && removed[1].five_ghz);
     assert(!strcmp(removed[0].section, "uc_102_2"));
     assert(!strcmp(removed[1].section, "uc_102_5"));
@@ -159,6 +174,12 @@ int main(void)
         assert(!strcmp(plans[i].enterprise.auth[0].secret, "lab'only"));
     }
     assert(uc_wlan_plan_remove(BASE ENTERPRISE_BANDS, BASE, removed) == 2);
+    assert(uc_wlan_plan_remove(BASE DUAL THIRD("0x4000"), BASE DUAL, removed) == 1);
+    assert(removed[0].five_ghz && !strcmp(removed[0].section, "uc_103_5"));
+    assert(uc_wlan_plan_remove(BASE SECURITY_BATCH("2"), BASE, removed) == 3);
+    assert(!uc_wlan_plan_remove(BASE SECURITY_BATCH("1"), BASE, removed));
+    assert(!uc_wlan_plan_remove(BASE SECURITY_BATCH("2"),
+                               BASE "radio.1.channel=6\n", removed));
     assert(!uc_wlan_plan_create(BASE, BASE ENTERPRISE_BANDS
            "aaa.3.radius.auth.1.ca_cert=unsupported.pem\n", plans));
     puts("WLAN creation and removal planner fixtures passed");

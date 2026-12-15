@@ -182,6 +182,9 @@ int main(void)
         "wireless.1.beacon_rate=1000\nwireless.1.minrate_data=1000\n"
         "wireless.1.mgmt_rate=1000\nwireless.1.minrate_cck_rates.status=true\n"
         "wireless.1.pureg=0\n";
+    assert(uc_wlan_uniform_legacy_defaults(controller_default));
+    assert(!uc_wlan_uniform_legacy_defaults(mixed_defaults));
+    assert(!uc_wlan_uniform_legacy_defaults(raised));
     const char *rate6 = WLAN("1", "0", "Rate Test") AUTH("1", "Rate Test", "test-password")
         PSK("1") "wireless.1.beacon_rate=6000\n";
     const char *rate12 = WLAN("1", "0", "Rate Test") AUTH("1", "Rate Test", "test-password")

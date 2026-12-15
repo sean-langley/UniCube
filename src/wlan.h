@@ -57,7 +57,7 @@ struct uc_wlan_edit {
     bool rrm, bss_transition, hidden, uapsd;
     unsigned dtim, eapol, group_rekey;
     unsigned data_rate, beacon_rate, management_rate;
-    bool cck_rates, pureg;
+    bool cck_rates, cck_disabled, pureg;
 };
 struct uc_wlan_change {
     struct uc_wlan_edit old, next;
@@ -73,6 +73,7 @@ struct uc_radio_rate_plan {
     unsigned minimum, basic;
     bool legacy;
 };
+bool uc_wlan_uniform_legacy_defaults(const char *config);
 bool uc_wlan_shared_rates(const char *config, bool five_ghz,
                           struct uc_radio_rate_plan *plan);
 
@@ -86,6 +87,7 @@ struct uc_wlan_create {
     struct uc_wlan_enterprise enterprise;
     char deny[UC_WLAN_LOCK_LIMIT][18];
     size_t deny_count;
+    bool steering;
     bool five_ghz;
 };
 typedef bool (*uc_wlan_rate_check)(bool five_ghz, const struct uc_wlan_edit *rates);

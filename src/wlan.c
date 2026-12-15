@@ -1107,9 +1107,32 @@ static bool read_creation_rates(const char *config, const char *row, struct uc_w
         !equals(config, row, "pureg", "0"))
         return false;
     edit->cck_rates = equals(config, row, "minrate_cck_rates.status", "true");
+    edit->cck_disabled = equals(config, row, "minrate_cck_rates.status", "false");
     return !(edit->pureg && edit->cck_rates) &&
            (edit->cck_rates || !field_count(config, row, "minrate_cck_rates.status") ||
-            equals(config, row, "minrate_cck_rates.status", "false"));
+            edit->cck_disabled);
+}
+
+/* A radio can adopt legacy defaults during creation when every requested
+ * 2.4 GHz WLAN explicitly asks for the same policy. */
+bool uc_wlan_uniform_legacy_defaults(const char *config)
+{
+    struct uc_wlan_binding inventory[UC_MAX_WLANS];
+    size_t count = uc_wlan_bindings(config, inventory);
+    bool found = false;
+    for (size_t i = 0; i < count; i++) {
+        if (inventory[i].five_ghz)
+            continue;
+        char wlan[24], aaa[24];
+        struct uc_wlan_edit request = {0};
+        if (!find_wlan(config, inventory[i].ssid, "wifi0", wlan, aaa) ||
+            !read_creation_rates(config, wlan, &request) ||
+            request.data_rate != 1000 || request.beacon_rate != 1000 ||
+            request.management_rate != 1000 || !request.cck_rates)
+            return false;
+        found = true;
+    }
+    return found;
 }
 
 bool uc_wlan_shared_rates(const char *config, bool five_ghz,
@@ -1132,7 +1155,7 @@ bool uc_wlan_shared_rates(const char *config, bool five_ghz,
             return false;
         found = true;
         bool legacy = !five_ghz && !request.pureg &&
-            !equals(config, wlan, "minrate_cck_rates.status", "false");
+            !request.cck_disabled;
         if ((!request.data_rate && !request.pureg &&
              (five_ghz || legacy)) ||
             (legacy && request.data_rate <= 1000) ||
@@ -1461,6 +1484,8 @@ static bool filter_new_wlan(const char *incoming, const char *input, char *filte
         fputs("UniCube WLAN creation: identity, security or bridge dependency failed\n", stderr);
         return false;
     }
+    if (!uc_wlan_steering_requested(incoming, added, &plan->steering))
+        return false;
     plan->isolation_id[0] = '\0';
     if (added->isolation_requested)
         strcpy(plan->isolation_id, id);
@@ -1481,7 +1506,7 @@ static bool filter_new_wlan(const char *incoming, const char *input, char *filte
     static const char *const wireless[] = {
         "ssid", "id", "parent", "devname", "status", "usage",
         "mode", "is_guest", "l2_isolation", "hide_ssid", "dtim_period", "uapsd", "minrate_data",
-        "beacon_rate", "mgmt_rate", "minrate_cck_rates.status", "pureg", NULL
+        "beacon_rate", "mgmt_rate", "minrate_cck_rates.status", "pureg", "no2ghz_oui", NULL
     };
     static const char *const auth[] = {
         "ssid", "devname", "status", "wpa", "wpa.1.pairwise", "ft.status",

@@ -6,7 +6,7 @@ root=/etc/unicube/wireless-cutover
 lib=/usr/libexec/unicube-lab
 attest=$lib/attest-five-wlans.sh
 verify_radio_rates() {
-    awk -F= -v data="$data_rate" -v beacon="${1:-$beacon_rate}" -v mgmt="$management_rate" -v cck="$cck" -v pureg="$pureg" '
+    awk -F= -v override="${2:-0}" -v data="$data_rate" -v beacon="${1:-$beacon_rate}" -v mgmt="$management_rate" -v cck="$cck" -v pureg="$pureg" '
         function minimum(list, rates, i, rate, smallest) {
             split(list, rates, /[[:space:]]+/)
             for (i in rates) {
@@ -25,7 +25,10 @@ verify_radio_rates() {
             has_supported=1
             supported=minimum($2)
             split($2,rates," ")
-            for (i in rates) if (rates[i]==10 || rates[i]==20 || rates[i]==55 || rates[i]==110) legacy=1
+            for (i in rates) {
+                available[rates[i]+0]=1
+                if (rates[i]==10 || rates[i]==20 || rates[i]==55 || rates[i]==110) legacy=1
+            }
         }
         $1=="basic_rates" {has_basic=1; basic=minimum($2)}
         $1=="beacon_rate" {explicit_beacon=1; advertised=$2 ~ /^[0-9]+$/ ? $2*100 : 0}
@@ -41,6 +44,10 @@ verify_radio_rates() {
             if (mgmt && mgmt!=basic) mismatch("mgmt_rate", mgmt, basic)
             # UniFi can repeat the OFDM-only flag on the 5 GHz half.
             if (pureg && (!supported || legacy)) {print "pureg"; exit 1}
+            if (override && has_supported && !(override in available)) {
+                printf "per-SSID beacon rate %d kbps is outside the radio supported-rate set\n", override*100
+                exit 1
+            }
             if (cck && !legacy) {print "minrate_cck_rates.status"; exit 1}
         }
     ' "$radio_config"
@@ -79,7 +86,11 @@ snapshot=${2:-}
 shared_minimum=${3:-} shared_basic=${4:-} shared_legacy=${5:-}
 shared_radio=radio1
 if [ -n "$shared_minimum" ]; then
-    [ "$operation" = edit ]
+    case "$operation" in
+        edit) ;;
+        create) [ "$shared_minimum:$shared_basic:$shared_legacy" = 1000:1000:1 ] ;;
+        *) exit 2 ;;
+    esac
     case "$shared_minimum:$shared_basic:$shared_legacy" in *[!0-9:]*|*::*|*:) exit 2 ;; esac
     [ "$shared_legacy" = 0 ] || [ "$shared_legacy" = 1 ]
     [ "$(uci -q get "wireless.$shared_radio.band")" = 2g ]
@@ -361,7 +372,12 @@ verify_edited_radius() {
 
 stage_creation() {
     # The caller passes the credential on stdin, never as a process argument.
-    IFS='|' read -r band section ssid mode pmf rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg deny_count isolation_id
+    IFS='|' read -r band section ssid mode pmf rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg deny_count isolation_id steering
+    case "$steering:$band" in
+        :2g|:5g|0:2g|0:5g) ;;
+        1:2g) [ -x "$lib/usteerd" ] ;;
+        *) exit 2 ;;
+    esac
     case "$isolation_id" in *[!0-9a-fA-F]*) exit 2 ;; esac
     [ "${#isolation_id}" -le 24 ]
     case "$deny_count" in [0-9]|[12][0-9]|3[012]) ;; *) exit 2 ;; esac
@@ -422,7 +438,9 @@ stage_creation() {
     esac
     radio_beacon=$beacon_rate
     [ "$beacon_override" = 0 ] || radio_beacon=0
-    if ! mismatch=$(verify_radio_rates "$radio_beacon"); then
+    if [ "$band:$shared_minimum" = 2g:1000 ] && [ "$operation" = create ]; then
+        [ "$data_rate:$beacon_rate:$management_rate:$cck:$pureg" = 1000:1000:1000:1:0 ]
+    elif ! mismatch=$(verify_radio_rates "$radio_beacon" "$beacon_override"); then
         printf 'UniCube WLAN creation radio rate mismatch on %s: %s\n' "$band" "$mismatch" >&2
         exit 1
     fi
@@ -433,12 +451,14 @@ stage_creation() {
         printf 'UniCube WLAN creation: SSID already exists on %s\n' "$band" >&2
         exit 2
     fi
-    iface="$phy$(awk -v phy="$phy" 'index($1,phy)==1 {n++} END {print n+0}' "$work/expected")"
-    case "$iface" in phy[01]-ap[0-7]) ;; *) exit 2 ;; esac
-    if grep -q "^$iface " "$work/expected"; then
-        printf 'UniCube WLAN creation: interface slot already in use on %s\n' "$band" >&2
-        exit 2
-    fi
+    iface=''
+    for slot in 0 1 2 3 4 5 6 7; do
+        if ! grep -q "^${phy}${slot} " "$work/expected"; then
+            iface="$phy$slot"
+            break
+        fi
+    done
+    [ -n "$iface" ] || return 1
     deny_file="$work/deny.$iface"
     : >"$deny_file"
     for entry in $(seq 1 "$deny_count"); do
@@ -473,6 +493,10 @@ stage_creation() {
         if [ "$transition" = 1 ]; then
             printf "set wireless.%s.bss_transition='1'\n" "$section"
         fi
+        if [ "$steering" = 1 ]; then
+            printf "set wireless.%s.unicube_steering='1'\n" "$section"
+        fi
+        printf "set wireless.%s.ifname='%s'\n" "$section" "$iface"
         printf "set wireless.%s.hidden='%s'\n" "$section" "$hidden"
         printf "set wireless.%s.uapsd_advertisement_enabled='%s'\n" "$section" "$uapsd"
         if [ "$beacon_override" != 0 ]; then
@@ -553,14 +577,36 @@ elif [ "$operation" = remove ]; then
         [ -s "$work/expected" ]
     sort -u "$work/radios" >"$work/sorted"
     mv "$work/sorted" "$work/radios"
-    # OpenWrt assigns BSS indices in section order. A surviving BSS
-    # after a removed slot would inherit a different ACL ledger index.
+    # OpenWrt advances its automatic index even for explicitly named BSSes.
+    # Pin any affected managed survivor to its live name before removing a slot.
     while read -r radio; do
         phy="phy${radio#radio}-ap"
         awk -v phy="$phy" '
-            index($1,phy)==1 {if (FNR==NR) old++; else if ($1!=phy kept++) bad=1}
-            END {exit (bad || !kept || kept>=old)}
+            index($1,phy)==1 {if (FNR==NR) old++; else kept++}
+            END {exit (!kept || kept>=old)}
         ' "$work/interfaces" "$work/expected" || exit 2
+        awk -v phy="$phy" '
+            FNR==NR {if (index($1,phy)==1) ifaces[$1]=++old; next}
+            index($1,phy)==1 {
+                if (ifaces[$1]!=++kept) print
+            }
+        ' "$work/interfaces" "$work/expected" >"$work/pin"
+        while read -r iface ssid; do
+            section=''
+            for candidate in $(uci -q show wireless | sed -n 's/^wireless\.\(uc_[a-zA-Z0-9_]*_[25]\)=wifi-iface$/\1/p'); do
+                [ "$(uci -q get "wireless.$candidate.device")" = "$radio" ] || continue
+                [ "$(uci -q get "wireless.$candidate.ssid")" = "$ssid" ] || continue
+                [ -z "$section" ] || exit 2
+                section=$candidate
+            done
+            [ -n "$section" ] || exit 2
+            existing=$(uci -q get "wireless.$section.ifname" || :)
+            case "$existing" in
+                '') printf "set wireless.%s.ifname='%s'\n" "$section" "$iface" >>"$work/remove.batch" ;;
+                "$iface") ;;
+                *) exit 2 ;;
+            esac
+        done <"$work/pin"
     done <"$work/radios"
     stage=staging
     dirty=1
@@ -725,7 +771,7 @@ if [ "$operation" = create ]; then
             verify_bss_beacon_rate "$iface" "$beacon_override"
             radio_beacon=0
         fi
-        if ! mismatch=$(verify_radio_rates "$radio_beacon"); then
+        if ! mismatch=$(verify_radio_rates "$radio_beacon" "$beacon_override"); then
             printf 'UniCube WLAN creation radio rate mismatch on %s: %s\n' "$iface" "$mismatch" >&2
             exit 1
         fi
@@ -761,7 +807,7 @@ if [ -n "$shared_minimum" ] && [ "$shared_minimum" != 0 ]; then
     stage=live-shared-radio-rates
     radio_config=/var/run/hostapd-phy1.conf
     data_rate=$shared_minimum beacon_rate=0 management_rate=$shared_basic
-    cck=0 pureg=0
+    cck=$shared_legacy pureg=$((1 - shared_legacy))
     verify_radio_rates
 fi
 if [ -f "$work/beacon-edits" ]; then

@@ -50,6 +50,17 @@ check_mismatch 'minrate_data (requested 12000 kbps, configured 6000 kbps)'
 data_rate=6000
 printf '%s\n' supported_rates= >>"$radio_config"
 check_mismatch 'minrate_data (requested 6000 kbps, configured 0 kbps)'
+cat >"$radio_config" <<'CONF'
+supported_rates=60 90 120 180 240 360 480 540
+basic_rates=60 120 240
+CONF
+data_rate=6000 management_rate=6000
+verify_radio_rates 0 120
+if actual=$(verify_radio_rates 0 110); then
+    printf '%s\n' 'Unexpected acceptance of a legacy beacon on an OFDM-only radio' >&2
+    exit 1
+fi
+[ "$actual" = 'per-SSID beacon rate 11000 kbps is outside the radio supported-rate set' ]
 printf '%s\n' 'WLAN rate fixtures passed'
 sed -n '/^verify_bss_beacon_rate() {/,/^}/p' "$root/lab/wlan-edit-apply.sh" >"$tmp/bss-validator"
 . "$tmp/bss-validator"

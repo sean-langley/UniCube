@@ -619,7 +619,7 @@ static bool verify_live_wlan_rates(bool five_ghz, const struct uc_wlan_edit *rat
     if (child == 0) {
         execl("/bin/sh", "sh", "/usr/libexec/unicube-lab/wlan-edit-apply.sh",
               "check-rates", five_ghz ? "5g" : "2g", data, beacon, management,
-              rates->cck_rates ? "1" : "0", rates->pureg ? "1" : "0", (char *)NULL);
+              rates->cck_rates ? "1" : "0", (rates->pureg || rates->cck_disabled) ? "1" : "0", (char *)NULL);
         _exit(127);
     }
     if (child < 0)
@@ -652,18 +652,26 @@ static bool run_wlan_edit(const struct uc_wlan_change *changes, size_t count,
         }
         break;
     }
+    for (size_t i = 0; i < create_count; i++) {
+        if (creates[i].five_ghz || !uc_wlan_uniform_legacy_defaults(incoming))
+            continue;
+        strcpy(shared_minimum, "1000");
+        strcpy(shared_basic, "1000");
+        strcpy(shared_legacy, "1");
+        break;
+    }
     if (create_count)
         ok = fprintf(plan, "%zu\n", create_count) > 0;
     for (size_t i = 0; i < create_count && ok; i++) {
         const struct uc_wlan_create *create = &creates[i];
-        ok = fprintf(plan, "%s|%s|%s|%s|%d|%d|%d|%d|%d|%u|%u|%u|%u|%u|%u|%d|%d|%zu|%s\n%s\n",
+        ok = fprintf(plan, "%s|%s|%s|%s|%d|%d|%d|%d|%d|%u|%u|%u|%u|%u|%u|%d|%d|%zu|%s|%d\n%s\n",
                      create->five_ghz ? "5g" : "2g", create->section,
                      create->edit.ssid, create->edit.mode, create->edit.pmf, create->edit.rrm, create->edit.bss_transition,
                      create->edit.hidden, create->edit.uapsd,
                      create->edit.dtim, create->edit.eapol, create->edit.group_rekey,
                      create->edit.data_rate, create->edit.beacon_rate,
-                     create->edit.management_rate, create->edit.cck_rates, create->edit.pureg, create->deny_count,
-                     create->isolation_id, create->key) > 0;
+                     create->edit.management_rate, create->edit.cck_rates, create->edit.pureg || create->edit.cck_disabled, create->deny_count,
+                     create->isolation_id, create->steering, create->key) > 0;
         for (size_t j = 0; j < create->deny_count && ok; j++)
             ok = fprintf(plan, "%s\n", create->deny[j]) > 0;
         if (ok && create->enterprise.auth_count)
@@ -868,7 +876,17 @@ static bool port_vlan_scope(const char *baseline, const char *incoming, int rssi
     int len = snprintf(options_path, sizeof(options_path), "%s.wlan-options", baseline);
     char *options = len > 0 && (size_t)len < sizeof(options_path) ?
                     read_baseline(options_path) : NULL;
-    bool inventory = saved && wlan_snapshot_matches_inventory(baseline, saved);
+    /* The original adoption profile can predate the production WLANs.
+     * Validate the saved snapshot through the attested running inventory. */
+    struct uc_wlan_binding bindings[UC_MAX_WLANS];
+    size_t count = saved ? uc_wlan_bindings(saved, bindings) : 0;
+    bool inventory = count > 0 &&
+        scoped_helper("/usr/libexec/unicube-lab/attest-five-wlans.sh",
+                      "--attest-wlans", NULL);
+    for (size_t i = 0; inventory && i < count; i++) {
+        char iface[16];
+        inventory = lock_interface(&bindings[i], iface);
+    }
     if (!inventory && saved && options && wlan_snapshot_matches_inventory(options, saved)) {
         char live[5][16] = {"1", "2", "1", "0", "auto"};
         for (unsigned pmf = 0; pmf <= 2; pmf++) {
@@ -1401,7 +1419,8 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             fputs("UniCube LAN port VLAN matrix rejected\n", stderr);
                             *pilot_passed = false;
                         } else if ((active || vlan == UC_PORT2_VLAN_TAGGED ||
-                                    strstr(comparison, "switch.vlan.status=enabled\n")) &&
+                                    (vlan == UC_PORT2_VLAN_DEFAULT &&
+                                     strstr(comparison, "switch.vlan."))) &&
                                    port_vlan_scope(baseline, comparison, rssi)) {
                             format_port_profiles(&profiles, port_profile);
                             snprintf(radio_values[0], sizeof(radio_values[0]), "%d", rssi[1]);
@@ -1589,8 +1608,8 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                         *pilot_passed = false;
                     }
                     if (second && !strcmp(second, "--management-port-profiles"))
-                        fprintf(stderr, "UniCube LAN port switch transaction %s\n",
-                                *pilot_passed ? "verified" : "failed");
+                        fprintf(stderr, "UniCube LAN port switch transaction %s for tagged profile %s\n",
+                                *pilot_passed ? "verified" : "failed", port_profile);
                     if (*pilot_passed) {
                         s->managed_second = second;
                         if (radio5 || test_wlan)

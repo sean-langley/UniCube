@@ -34,6 +34,13 @@ int main(void)
     assert(uc_port2_vlan99_request(CATALOG ASSIGNMENT "switch.port.+2.pvid=1\n") == UC_PORT2_VLAN_INVALID);
 
     struct uc_port_profiles profiles;
+    assert(uc_port_profiles_request("switch.status=disabled\n"
+        "switch.vlan.status=disabled\nswitch.vlan.1.id=1\n"
+        "switch.vlan.2.id=2\nswitch.vlan.2.mode=tagged\n", &profiles) ==
+        UC_PORT2_VLAN_DEFAULT);
+    assert(uc_port_profiles_request("switch.vlan.status=disabled\n"
+        "switch.vlan.1.id=1\nswitch.vlan.1.port.2.mode=untagged\n",
+        &profiles) == UC_PORT2_VLAN_INVALID);
     const char *both_ports = CATALOG
         "switch.vlan.1.port.1.mode=untagged\n"
         "switch.vlan.2.port.1.mode=tagged\n"
