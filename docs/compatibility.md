@@ -6,7 +6,7 @@ Target: Bedroom AP, airCube AC, OpenWrt 25.12.6, ath79/generic. Each row identif
 | --- | --- | --- |
 | Adoption, enrollment and wired SSH | Verified on installed r70 | Bedroom AP returned Online at the original management IP after the wired upgrade. The existing key and enrollment files matched the pre-flash hashes, and a fresh SSH connection succeeded. |
 | UniFi SSH public-key provisioning | Verified with authenticated replay on installed v0.3.1 | An on-device harness using isolated key files verified default add and removal, opt-out, and re-enable. A local regression verified that restricted local keys take precedence over duplicates sent by UniFi. The live SSH key and enrollment checksums matched the pre-flash values. |
-| Live controller SSH key updates | Implemented, unverified | The controller key list is site-wide. Replay left that list unchanged. Live delivery and combined key and WLAN edits remain unverified. |
+| Live controller SSH key updates | Add, removal and opt-out verified on v0.3.6 | Bedroom AP denied a disposable Ed25519 key sent by UniFi while the local opt-out was active. The same key authenticated over wired SSH after restoring the default setting. Removing the key from UniFi revoked access and restored the original authorized-keys checksum. The original SSH key still worked and enrollment matched its baseline. Combined key and WLAN edits remain unverified. |
 | UniFi firmware installation | Unsupported | The advertised firmware version is handled for controller compatibility. Install UniCube firmware through OpenWrt sysupgrade. |
 | airCube ISP | Unverified | The r70 firmware image targets airCube AC. |
 | LED and Locate | Fully supported | Previously verified on hardware, including the controller off switch. |
