@@ -32,12 +32,50 @@
  	int bss_min_assoc_rssi;
  	char iface[IFNAMSIZ + 1];
  	char bridge[IFNAMSIZ + 1];
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -209,6 +209,7 @@
+  * struct hostapd_data - hostapd per-BSS data structure
+  */
+ struct hostapd_data {
++	int bss_basic_rates[2];
+ 	struct hostapd_iface *iface;
+ 	struct hostapd_config *iconf;
+ 	struct hostapd_bss_config *conf;
 --- a/src/ap/beacon.c
 +++ b/src/ap/beacon.c
-@@ -2560,6 +2560,10 @@
+@@ -2208,6 +2208,25 @@
+ 	bool complete = false;
+ #endif /* NEED_AP_MLME */
+ 
++	if (hapd->conf->bss_min_data_rate) {
++		int i;
++		int floor = hapd->conf->bss_min_data_rate;
++
++		if (hapd->iconf->hw_mode != HOSTAPD_MODE_IEEE80211A)
++			return -1;
++
++		for (i = 0; i < hapd->iface->num_rates; i++) {
++			if (hapd->iface->current_rates[i].rate == floor)
++				break;
++		}
++		if (i == hapd->iface->num_rates) {
++			wpa_printf(MSG_ERROR, "Unsupported BSS minimum rate: %d", floor);
++			return -1;
++		}
++		hapd->bss_basic_rates[0] = floor;
++		hapd->bss_basic_rates[1] = -1;
++	}
++
+ 	os_memset(params, 0, sizeof(*params));
+ 
+ #ifdef NEED_AP_MLME
+@@ -2560,6 +2579,12 @@
  	params->basic_rates = hapd->iface->basic_rates;
  	params->beacon_rate = hapd->iconf->beacon_rate;
  	params->rate_type = hapd->iconf->rate_type;
++	if (hapd->conf->bss_min_data_rate)
++		params->basic_rates = hapd->bss_basic_rates;
 +	if (hapd->conf->bss_beacon_rate) {
 +		params->beacon_rate = hapd->conf->bss_beacon_rate;
 +		params->rate_type = BEACON_RATE_LEGACY;
@@ -54,12 +92,12 @@
 -		*pos = hapd->iface->current_rates[i].rate / 5;
 -		if (hapd->iface->current_rates[i].flags & HOSTAPD_RATE_BASIC)
 +		const struct hostapd_rate_data *rate = &hapd->iface->current_rates[i];
++		int floor = hapd->conf->bss_min_data_rate;
 +
-+		if (!(rate->flags & HOSTAPD_RATE_BASIC) &&
-+		    rate->rate < (int) hapd->conf->bss_min_data_rate)
++		if (floor && rate->rate < floor)
 +			continue;
 +		*pos = rate->rate / 5;
-+		if (rate->flags & HOSTAPD_RATE_BASIC)
++		if (floor ? rate->rate == floor : (rate->flags & HOSTAPD_RATE_BASIC))
  			*pos |= 0x80;
  		pos++;
  	}

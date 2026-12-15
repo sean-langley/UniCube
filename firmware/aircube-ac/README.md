@@ -52,3 +52,13 @@ The patch uses separate, deterministic local address pools for the two
 radios. Explicit per-interface addresses and explicit radio base
 overrides retain their existing behavior. The first boot of this
 candidate changes automatically derived BSSIDs.
+
+### v0.3.7 per-SSID 5 GHz rate presets
+
+Stage `hostapd-bss-rates-experimental.patch` in OpenWrt's
+`package/network/services/hostapd/patches/` as
+`9999-z-unicube-bss-beacon-rate.patch` in place of the earlier beacon-only
+patch. Apply `wifi-bss-beacon-rate.patch` to the OpenWrt source root and
+rebuild wpad and the image. The patch retains the 2.4 GHz beacon option and
+adds the 5 GHz per-BSS minimum. UniCube applies the matching ath10k-ct rate
+through the per-interface driver control during apply, rollback and boot.

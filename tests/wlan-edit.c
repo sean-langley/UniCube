@@ -204,6 +204,20 @@ int main(void)
         AUTH("1", "Rate Test", "test-password") PSK("1")
         "wireless.1.beacon_rate=12000\nwireless.1.minrate_data=12000\n";
     assert(uc_wlan_plan_edits(rate6, rate_with_floor, rate_edits) == 1);
+    const char *rate5_before = WLAN("1", "1", "Rate Test")
+        AUTH("1", "Rate Test", "test-password") PSK("1")
+        "wireless.1.beacon_rate=6000\nwireless.1.minrate_data=6000\nwireless.1.mgmt_rate=6000\n";
+    const char *rate5_after = WLAN("1", "1", "Rate Test")
+        AUTH("1", "Rate Test", "test-password") PSK("1")
+        "wireless.1.beacon_rate=12000\nwireless.1.minrate_data=12000\nwireless.1.mgmt_rate=12000\n";
+    const char *rate5_floor = WLAN("1", "1", "Rate Test")
+        AUTH("1", "Rate Test", "test-password") PSK("1")
+        "wireless.1.beacon_rate=12000\nwireless.1.minrate_data=12000\n";
+    assert(uc_wlan_plan_edits(rate5_before, rate5_after, rate_edits) == 1);
+    assert(rate_edits[0].five_ghz && rate_edits[0].beacon_rate_changed);
+    assert(rate_edits[0].next.beacon_rate == 12000);
+    assert(!uc_wlan_plan_edits(rate5_before, rate5_floor, rate_edits));
+    assert(uc_wlan_plan_edits(rate5_after, rate5_before, rate_edits) == 1);
     /* The temporary BSS can carry a security shape outside the edit planner.
      * A rate-only push must preserve that shape byte-for-byte. */
 #define PILOT WLAN("4", "0", "UniCube Options Pilot") \

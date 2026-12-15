@@ -69,6 +69,9 @@ int main(void)
     assert(uc_wlan_enterprise_security(changed, "aaa.2", &enterprise) && !enterprise.okc);
     snprintf(changed, sizeof(changed), "%saaa.2.dynamic_vlan=2\n", wpa2);
     assert(!uc_wlan_enterprise_security(changed, "aaa.2", &enterprise));
+    snprintf(changed, sizeof(changed),
+             "%saaa.2.dynamic_vlan=0\naaa.2.dynamic_vlan=2\n", wpa2);
+    assert(!uc_wlan_enterprise_security(changed, "aaa.2", &enterprise));
     snprintf(changed, sizeof(changed), "%saaa.2.hs20.status=enabled\n", wpa2);
     assert(!uc_wlan_enterprise_security(changed, "aaa.2", &enterprise));
 

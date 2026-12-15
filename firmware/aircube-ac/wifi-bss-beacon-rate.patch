@@ -1,12 +1,17 @@
 --- a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
 +++ b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
-@@ -539,6 +539,9 @@
+@@ -539,6 +539,14 @@
  
  	config.start_disabled = data.ap_start_disabled;
  	iface_setup(config);
 +	if (data.config.band == '2g' && config.bss_beacon_rate &&
 +	    trim(fs.readfile('/tmp/sysinfo/board_name') ?? '') == 'ubnt,aircube-ac')
 +		append('bss_beacon_rate', config.bss_beacon_rate);
++	if (data.config.band == '5g' &&
++	    (config.bss_beacon_rate == 60 || config.bss_beacon_rate == 120) &&
++	    trim(fs.readfile('/tmp/sysinfo/board_name') ?? '') == 'ubnt,aircube-ac')
++		append('bss_min_data_rate', config.bss_beacon_rate);
++
  
  	iface.parse_encryption(config, data.config, phy_features);
  	if (data.config.band == '6g') {
@@ -17,7 +22,7 @@
  			"type": "array"
  		},
 +		"bss_beacon_rate": {
-+			"description": "Legacy beacon transmit rate, in 100 kbps units, on UniCube airCube AC 2.4 GHz AP interfaces.",
++			"description": "Legacy beacon transmit rate, in 100 kbps units, on UniCube airCube AC AP interfaces.",
 +			"type": "number",
 +			"enum": [10, 20, 55, 60, 90, 110, 120, 180, 240, 360, 480, 540]
 +		},

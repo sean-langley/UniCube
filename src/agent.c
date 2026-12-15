@@ -641,7 +641,7 @@ static bool run_wlan_edit(const struct uc_wlan_change *changes, size_t count,
     bool ok = true;
     char shared_minimum[8] = "", shared_basic[8] = "", shared_legacy[2] = "";
     for (size_t i = 0; i < count; i++) {
-        if (!changes[i].beacon_rate_changed)
+        if (changes[i].five_ghz || !changes[i].beacon_rate_changed)
             continue;
         struct uc_radio_rate_plan rates;
         ok = uc_wlan_shared_rates(incoming, false, &rates);

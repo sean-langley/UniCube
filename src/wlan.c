@@ -623,6 +623,13 @@ bool uc_wlan_enterprise_security(const char *config, const char *aaa,
 {
     struct uc_wlan_enterprise parsed = {0};
     char pmf[2];
+    if (equals(config, aaa, "wpa.key.1.mgmt", "WPA-EAP") &&
+        field_count(config, aaa, "dynamic_vlan") &&
+        !equals(config, aaa, "dynamic_vlan", "0")) {
+        fprintf(stderr, "UniCube Enterprise WLAN %s: dynamic RADIUS VLAN assignment is unsupported; disable Wi-Fi Client VLAN Assignment on its UniFi RADIUS profile\n",
+                aaa);
+        return false;
+    }
     if (!equals(config, aaa, "status", "enabled") ||
         !equals(config, aaa, "wpa", "2") ||
         !equals(config, aaa, "wpa.1.pairwise", "CCMP") ||
@@ -667,8 +674,6 @@ bool uc_wlan_enterprise_security(const char *config, const char *aaa,
     parsed.okc = equals(config, aaa, "auth_cache", "enabled");
     if ((field_count(config, aaa, "auth_cache") && !parsed.okc &&
          !equals(config, aaa, "auth_cache", "disabled")) ||
-        (field_count(config, aaa, "dynamic_vlan") &&
-         !equals(config, aaa, "dynamic_vlan", "0")) ||
         (field_count(config, aaa, "hs20.status") &&
          !equals(config, aaa, "hs20.status", "disabled")))
         return false;
@@ -790,6 +795,14 @@ static bool editable_beacon_rate(const char *config, const char *wlan, unsigned 
     else if (equals(config, wlan, "beacon_rate", "12000"))
         *rate = 12000;
     return *rate != 0;
+}
+
+static bool five_ghz_rate_preset(const struct uc_wlan_edit *rates)
+{
+    unsigned rate = rates->beacon_rate;
+    return (rate == 0 || rate == 6000 || rate == 12000) &&
+           rates->data_rate == rate && rates->management_rate == rate &&
+           !rates->cck_rates;
 }
 
 static void retain_wlan_scope(const char *config, const struct wlan_scope_pair *rows,
@@ -932,12 +945,15 @@ size_t uc_wlan_plan_edits(const char *current, const char *incoming,
             continue;
         change->steering_changed = old_steering != new_steering;
         change->steering_requested = new_steering;
-        change->beacon_rate_changed = !binding->five_ghz &&
+        change->beacon_rate_changed =
             editable_beacon_rate(current, wlan, &change->old.beacon_rate) &&
             editable_beacon_rate(incoming, wlan, &change->next.beacon_rate) &&
             change->old.beacon_rate != change->next.beacon_rate &&
             read_creation_rates(current, wlan, &change->old) &&
-            read_creation_rates(incoming, wlan, &change->next);
+            read_creation_rates(incoming, wlan, &change->next) &&
+            (!binding->five_ghz ||
+             (five_ghz_rate_preset(&change->old) &&
+              five_ghz_rate_preset(&change->next)));
         change->radius_row[0] = '\0';
         if (!strncmp(change->old.mode, "eap", 3) && radius_fields_differ(current, incoming, aaa))
             strcpy(change->radius_row, aaa);
@@ -1316,7 +1332,7 @@ static bool create_identity(const char *config, const char *ssid,
                     uc_wlan_radius_servers(config, aaa, false, radius.auth, &radius.auth_count),
                     uc_wlan_radius_servers(config, aaa, true, radius.accounting, &radius.accounting_count));
         }
-        fprintf(stderr, "UniCube WLAN creation unsupported personal security: %s\n", aaa);
+        fprintf(stderr, "UniCube WLAN creation unsupported security: %s\n", aaa);
         return false;
     }
     edit->rrm = equals(config, aaa, "11k.status", "enabled");

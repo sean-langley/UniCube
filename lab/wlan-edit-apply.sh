@@ -54,6 +54,11 @@ verify_radio_rates() {
 }
 
 supports_bss_beacon_rate() {
+    if [ "$band" = 5g ]; then
+        [ "$radio" = radio0 ] && [ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ] &&
+            [ -w /sys/kernel/debug/ieee80211/phy0/ath10k/set_rates ]
+        return
+    fi
     [ "$band" = 2g ] || return 1
     [ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ] &&
         grep -Fq '"bss_beacon_rate"' /usr/share/schema/wireless.wifi-iface.json &&
@@ -61,7 +66,34 @@ supports_bss_beacon_rate() {
         iw phy "phy${radio#radio}" info | grep -q BEACON_RATE_LEGACY
 }
 
+supports_5g_rate_preset() {
+    [ "$data_rate:$management_rate:$cck" = "$beacon_rate:$beacon_rate:0" ] &&
+        grep -Fq "append('bss_min_data_rate'," /usr/share/ucode/wifi/ap.uc &&
+        grep -aq bss_min_data_rate /usr/sbin/wpad
+}
+
 verify_bss_beacon_rate() {
+    case "$1" in
+        phy0-ap[0-7])
+            # ath10k-ct maps the "beacon" keyword to the vdev management rate.
+            # A recreated interface with no override uses the driver default.
+            case "$2" in
+                0) return 0 ;;
+                60) code=0x3 ;;
+                120) code=0x2 ;;
+                *) return 1 ;;
+            esac
+            if grep -aq bss_min_data_rate /usr/sbin/wpad; then
+                awk -F= -v iface="$1" -v rate="$2" '
+                    $1=="interface" || $1=="bss" {selected=$2==iface}
+                    selected && $1=="bss_min_data_rate" && $2==rate {found++}
+                    END {exit !(found==1)}
+                ' /var/run/hostapd-phy0.conf || return 1
+            fi
+            rates=/sys/kernel/debug/ieee80211/phy0/ath10k/set_rates
+            printf '%s beacon 5 %s\n' "$1" "$code" > "$rates"
+            return ;;
+    esac
     awk -F= -v iface="$1" -v rate="$2" '
         $1=="interface" || $1=="bss" {selected=$2==iface}
         selected && $1=="bss_beacon_rate" {matches+=($2==rate); seen++}
@@ -69,11 +101,40 @@ verify_bss_beacon_rate() {
     ' "$radio_config"
 }
 
+replay_5g_beacons() {
+    for section in $(uci -q show wireless | sed -n 's/^wireless\.\([a-zA-Z0-9_]*\)=wifi-iface$/\1/p'); do
+        [ "$(uci -q get "wireless.$section.device")" = radio0 ] || continue
+        rate=$(uci -q get "wireless.$section.bss_beacon_rate") || continue
+        ssid=$(uci -q get "wireless.$section.ssid") || return 1
+        iface=$(iw dev | awk -v wanted="$ssid" '
+            $1=="Interface" {iface=$2}
+            $1=="ssid" && iface ~ /^phy0-ap[0-7]$/ {
+                sub(/^[[:space:]]*ssid /,"")
+                if ($0==wanted) {print iface; count++}
+            }
+            END {if (count!=1) exit 1}') || return 1
+        verify_bss_beacon_rate "$iface" "$rate" || return 1
+    done
+}
+
+if [ "${1:-}" = replay-5g-beacons ]; then
+    replay_5g_beacons
+    exit
+fi
+
 if [ "${1:-}" = check-rates ]; then
     [ "$#" -eq 7 ]
     case "$2" in 5g) radio_config=/var/run/hostapd-phy0.conf ;; 2g) radio_config=/var/run/hostapd-phy1.conf ;; *) exit 2 ;; esac
     data_rate=$3 beacon_rate=$4 management_rate=$5 cck=$6 pureg=$7
-    verify_radio_rates
+    if [ "$2" = 5g ] && { [ "$beacon_rate" = 6000 ] || [ "$beacon_rate" = 12000 ]; } &&
+        [ -w /sys/kernel/debug/ieee80211/phy0/ath10k/set_rates ]; then
+        if supports_5g_rate_preset; then
+            data_rate=0 management_rate=0
+        fi
+        verify_radio_rates 0 "$((beacon_rate / 100))"
+    else
+        verify_radio_rates
+    fi
     exit
 fi
 exec 9>>/tmp/unicube-management.lock
@@ -288,6 +349,7 @@ rollback() {
     cp -p "$work/wireless" "$root/candidate/wireless" &&
     cp -p "$work/interfaces" "$root/interfaces" &&
     restart && wait_live "$work/interfaces" "$work/old-live" &&
+    replay_5g_beacons &&
     apply_isolation "$work/interfaces" &&
     apply_steering "$work/interfaces" &&
     replay_existing_locks && restore_pilot && "$attest" --attest-wlans &&
@@ -440,6 +502,12 @@ stage_creation() {
     [ "$beacon_override" = 0 ] || radio_beacon=0
     if [ "$band:$shared_minimum" = 2g:1000 ] && [ "$operation" = create ]; then
         [ "$data_rate:$beacon_rate:$management_rate:$cck:$pureg" = 1000:1000:1000:1:0 ]
+    elif [ "$band" = 5g ] && [ "$beacon_override" != 0 ]; then
+        if ! supports_5g_rate_preset ||
+            ! (data_rate=0 management_rate=0; verify_radio_rates 0 "$beacon_override"); then
+            printf 'UniCube WLAN creation: unsupported 5 GHz rate preset\n' >&2
+            exit 1
+        fi
     elif ! mismatch=$(verify_radio_rates "$radio_beacon" "$beacon_override"); then
         printf 'UniCube WLAN creation radio rate mismatch on %s: %s\n' "$band" "$mismatch" >&2
         exit 1
@@ -647,7 +715,12 @@ else
         [ -n "$radio" ]
         case "$next_beacon" in
             ''|-1) next_beacon=-1 ;;
-            0|6000|12000) supports_bss_beacon_rate ;;
+            0|6000|12000)
+                supports_bss_beacon_rate
+                if [ "$band" = 5g ]; then
+                    grep -Fq "append('bss_min_data_rate'," /usr/share/ucode/wifi/ap.uc
+                    grep -aq bss_min_data_rate /usr/sbin/wpad
+                fi ;;
             *) exit 2 ;;
         esac
         if [ "$band:$old:$next" = '2g:UniCube Options Pilot:UniCube Options Pilot' ] &&
@@ -768,10 +841,13 @@ if [ "$operation" = create ]; then
         grep -Fxq "driver=nl80211" "$radio_config" && ! grep -q '^ieee80211d=1$' "$radio_config"
         radio_beacon=$beacon_rate
         if [ "$beacon_override" != 0 ]; then
-            verify_bss_beacon_rate "$iface" "$beacon_override"
+            case "$iface" in phy1-*) verify_bss_beacon_rate "$iface" "$beacon_override" ;; esac
             radio_beacon=0
         fi
-        if ! mismatch=$(verify_radio_rates "$radio_beacon" "$beacon_override"); then
+        if [ "${iface#phy0-}" != "$iface" ] && [ "$beacon_override" != 0 ] &&
+            supports_5g_rate_preset; then
+            verify_bss_beacon_rate "$iface" "$beacon_override"
+        elif ! mismatch=$(verify_radio_rates "$radio_beacon" "$beacon_override"); then
             printf 'UniCube WLAN creation radio rate mismatch on %s: %s\n' "$iface" "$mismatch" >&2
             exit 1
         fi
@@ -814,9 +890,11 @@ if [ -f "$work/beacon-edits" ]; then
     stage=live-beacon-rate
     while read -r iface rate; do
         radio_config="/var/run/hostapd-${iface%-ap*}.conf"
-        verify_bss_beacon_rate "$iface" "$rate"
+        case "$iface" in phy1-*) verify_bss_beacon_rate "$iface" "$rate" ;; esac
     done <"$work/beacon-edits"
 fi
+stage=live-5g-beacon-replay
+replay_5g_beacons
 stage=live-isolation
 if [ -f "$work/isolation-edits" ]; then
     while read -r iface isolation; do
