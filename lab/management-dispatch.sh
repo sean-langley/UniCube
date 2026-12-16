@@ -15,8 +15,12 @@ case "${1:-}" in
         if [ "$1" = --restore-wlan-options ]; then
             [ ! -e /sys/class/net/uc-test1 ] || exit 1
             snapshot=/etc/unicube/wlan-edit-config
-            ssid='UniCube Options Pilot'
-            row=$(sed -n "s/^\(aaa\.[0-9]*\)\.ssid=$ssid$/\1/p" "$snapshot")
+            IFS= read -r ssid </etc/unicube/native-pilot/options-input
+            [ -n "$ssid" ]
+            row=$(UC_PILOT_SSID="$ssid" awk '
+                /^aaa\.[0-9]+\.ssid=/ && substr($0,index($0,"=")+1)==ENVIRON["UC_PILOT_SSID"] {
+                    sub(/\.ssid=.*/, ""); print
+                }' "$snapshot")
             case "$row" in aaa.[1-9]) ;; *) exit 1 ;; esac
             grep -Fxq "$row.hide_ssid=true" "$snapshot"
             pmf=$(sed -n "s/^$row\.pmf\.mode=//p" "$snapshot")

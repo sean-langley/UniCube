@@ -11,6 +11,9 @@ struct uc_wlan_binding {
     bool five_ghz, isolation_requested, isolation_specified;
 };
 size_t uc_wlan_bindings(const char *config, struct uc_wlan_binding rows[UC_MAX_WLANS]);
+/* Remove only validated per-BSS multicast preferences from a comparison copy. */
+bool uc_wlan_extract_multicast(char *config, const struct uc_wlan_binding *rows,
+                               size_t count, int values[UC_MAX_WLANS]);
 bool uc_wlan_steering_requested(const char *config, const struct uc_wlan_binding *binding,
                                 bool *enabled);
 

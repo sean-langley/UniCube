@@ -1,11 +1,11 @@
-# UniCube v0.3.7
+# UniCube v0.3.8
 
-UniCube now provisions UniFi's 6 and 12 Mbps rate presets per SSID on the airCube AC's 5 GHz radio. Hostapd sets the pilot WLAN's advertised minimum and basic rates, and ath10k-ct applies the management rate to that WLAN's virtual interface.
+Fixes a Getting Ready loop when UniFi sends Multicast to Unicast and client-lock changes in the same push. UniCube applies both in one transaction and preserves each SSID’s client isolation setting.
 
-On Bedroom AP, both presets applied to a dedicated 5 GHz pilot. The 12 Mbps preset survived a reboot, and reverting to 6 Mbps in UniFi worked. In a separate test, an injected failure after the 12 Mbps driver write and before commit restored the 6 Mbps hostapd and driver settings. The saved configuration matched its pre-test checksums. The pilot was removed afterward, and Bedroom AP returned Online with its original enrollment, wired SSH, GbE uplink, client locks and all three production SSIDs.
+Bedroom AP accepted a live push with five ACL changes. Its IoT SSID enabled multicast conversion with isolation disabled, matching the Office In-Wall AC. A separate fault-injection test stopped the apply after a disposable lock and multicast change had taken effect. Rollback restored the prior multicast setting, removed the disposable lock from both deny lists, and restored the saved wireless and lock files byte for byte.
 
-On the published v0.3.7 image, two Bedroom AP-only SSIDs ran simultaneously on 5 GHz channel 36. The installed provisioning helper applied 6 and 12 Mbps independently. A passive Raspberry Pi scan verified over the air that each SSID advertised its requested rate as its only basic rate. The actual PHY transmit rates of the beacons remain unverified. Both pilots were removed, and wired SSH, enrollment, the GbE uplink and all three production SSIDs passed their checks.
+The shared multicast path identifies WLANs from the controller configuration and radio band. The legacy pilot path reads the SSID from local configuration instead of requiring a fixed SSID name.
 
-The published v0.3.7 sysupgrade image passed a wired SSH flash and reboot on Bedroom AP. After reboot, UniFi showed Bedroom AP Online under its original enrollment. Wired SSH worked with the original key, the uplink negotiated 1 GbE full duplex, and all five Wi-Fi interfaces for the three production SSIDs passed their checks.
+The v0.3.8 image passed a wired SSH flash and reboot on Bedroom AP. UniFi returned to Online with the original enrollment, wired SSH worked with the original key, the uplink negotiated 1 GbE full duplex, and all three production SSIDs and saved client locks passed their checks. The multicast setting survived reboot.
 
-Use the airCube AC sysupgrade image on an airCube AC already running OpenWrt. See the [compatibility matrix](https://github.com/sean-langley/UniCube/blob/main/docs/compatibility.md#v037-5-ghz-per-ssid-rates) for verification details and limitations.
+Use the sysupgrade image on an airCube AC already running OpenWrt. See the [compatibility matrix](https://github.com/sean-langley/UniCube/blob/v0.3.8/docs/compatibility.md) for verification details.

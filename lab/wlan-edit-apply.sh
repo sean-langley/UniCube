@@ -180,7 +180,7 @@ case "$snapshot" in
     /etc/unicube/wlan-edit-config.??????) [ -f "$snapshot" ] && [ ! -L "$snapshot" ] ;;
     *) exit 2 ;;
 esac
-case "$operation" in edit|create|remove) ;; *) exit 2 ;; esac
+case "$operation" in edit|create|remove|multicast) ;; *) exit 2 ;; esac
 work=$(mktemp -d /tmp/unicube-wlan-edit.XXXXXX)
 cp -p /etc/config/wireless "$work/wireless"
 cp -p "$root/interfaces" "$work/interfaces"
@@ -248,13 +248,17 @@ wait_live() {
 }
 
 pilot=/tmp/unicube-options-pilot/pilot/second.conf
+pilot_name=""
+if [ -f /etc/unicube/native-pilot/options-input ]; then
+    IFS= read -r pilot_name </etc/unicube/native-pilot/options-input || :
+fi
 pilot_active=0
 remove_pilot=0
 [ ! -L /sys/class/net/br-lan/brif/uc-test1 ] || pilot_active=1
 stage_pilot_beacon() {
     [ "$pilot_active" = 1 ] && [ -f "$pilot" ] && [ ! -L "$pilot" ]
     grep -Fxq 'interface=uc-test1' "$pilot"
-    grep -Fxq 'ssid=UniCube Options Pilot' "$pilot"
+    grep -Fxq "ssid=$pilot_name" "$pilot"
     [ ! -e "$work/pilot.original" ]
     cp -p "$pilot" "$work/pilot.original"
     awk '$0 !~ /^bss_beacon_rate=/' "$pilot" >"$work/pilot.next"
@@ -352,7 +356,11 @@ rollback() {
     replay_5g_beacons &&
     apply_isolation "$work/interfaces" &&
     apply_steering "$work/interfaces" &&
-    replay_existing_locks && restore_pilot && "$attest" --attest-wlans &&
+    replay_existing_locks &&
+    { [ "$operation" != multicast ] || while read -r iface action mac; do
+        UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" "$action" "$mac" || return 1
+    done <"$work/acl-prior"; } &&
+    restore_pilot && "$attest" --attest-wlans &&
     radius_phase=old verify_edited_radius
 }
 stage=preflight
@@ -592,6 +600,86 @@ stage_creation() {
     unset key quoted_key
 }
 
+if [ "$operation" = multicast ]; then
+    stage=multicast-preflight
+    grep -Fq 'UniCube keeps isolation independent' /usr/share/ucode/wifi/ap.uc
+    : >"$work/multicast"
+    : >"$work/acl"
+    while read -r kind iface value mac extra; do
+        case "$iface" in phy[01]-ap[0-9]) ;; *) exit 2 ;; esac
+        awk -v i="$iface" '$1==i {n++} END {exit n!=1}' "$work/interfaces"
+        case "$kind:$value:$extra" in
+            multicast:[01]:)
+                [ -z "$mac" ]
+                printf '%s %s\n' "$iface" "$value" >>"$work/multicast"
+                printf 'radio%s\n' "$(printf '%s' "$iface" | cut -c4)" >>"$work/radios"
+                ;;
+            lock:add:|lock:remove:)
+                printf '%s %s %s\n' "$iface" "$value" "$mac" >>"$work/acl"
+                ;;
+            *) exit 2 ;;
+        esac
+    done
+    [ -s "$work/multicast" ]
+    sort -u "$work/radios" -o "$work/radios"
+    ledger=/etc/unicube/client-locks
+    [ -f "$ledger" ] && [ ! -L "$ledger" ]
+    cp -p "$ledger" "$work/locks.original"
+    stage=multicast-stage
+    : >"$work/acl-prior"
+    while read -r iface action mac; do
+        prior=$(UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" status "$mac")
+        printf '%s %s %s\n' "$iface" "$prior" "$mac" >>"$work/acl-prior"
+    done <"$work/acl"
+    dirty=1
+    while read -r iface value; do
+        radio="radio$(printf '%s' "$iface" | cut -c4)"
+        ssid=$(awk -v i="$iface" '$1==i {print substr($0,length($1)+2)}' "$work/interfaces")
+        section=''
+        for item in $(uci -q show wireless | sed -n 's/^wireless\.\([a-zA-Z0-9_]*\)=wifi-iface$/\1/p'); do
+            [ "$(uci -q get "wireless.$item.device" || :)" = "$radio" ] || continue
+            [ "$(uci -q get "wireless.$item.ssid" || :)" = "$ssid" ] || continue
+            [ -z "$section" ]
+            section=$item
+        done
+        [ -n "$section" ]
+        isolated=$(uci -q get "wireless.$section.isolate" || printf 0)
+        uci set "wireless.$section.multicast_to_unicast=$value"
+        printf '%s %s %s\n' "$iface" "$value" "$isolated" >>"$work/multicast-live"
+    done <"$work/multicast"
+    stage=multicast-reload
+    restart
+    wait_live "$work/interfaces" "$work/old-live"
+    stage=multicast-verify
+    while read -r iface value isolated; do
+        awk -F= -v i="$iface" -v v="$value" -v iso="$isolated" '
+            $1=="interface" || $1=="bss" {active=$2==i; found+=active}
+            active && $1=="multicast_to_unicast" {m=$2}
+            active && $1=="ap_isolate" {a=$2}
+            END {exit !(found==1 && m+0==v && a+0==iso)}
+        ' "/var/run/hostapd-${iface%-ap*}.conf"
+    done <"$work/multicast-live"
+    replay_5g_beacons
+    apply_isolation "$work/interfaces"
+    apply_steering "$work/interfaces"
+    replay_existing_locks
+    restore_pilot
+    stage=multicast-acl
+    while read -r iface action mac; do
+        UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" "$action" "$mac"
+    done <"$work/acl"
+    awk 'FILENAME==ARGV[1] {replace[$1 FS $3]=1; next} !(($1 FS $3) in replace)' \
+        "$work/acl" "$ledger" >"$work/locks.next"
+    cat "$work/acl" >>"$work/locks.next"
+    cp -p "$work/locks.next" "$ledger.unicube-new"
+    mv -f "$ledger.unicube-new" "$ledger"
+    "$attest" --attest-lock-wlans
+    uci commit wireless
+    cp -p /etc/config/wireless "$root/candidate/wireless"
+    [ -z "$snapshot" ] || mv -f "$snapshot" /etc/unicube/wlan-edit-config
+    dirty=0
+    exit 0
+fi
 if [ "$operation" = create ]; then
     IFS= read -r create_count
     case "$create_count" in [1-8]) ;; *) exit 2 ;; esac
@@ -616,14 +704,14 @@ elif [ "$operation" = remove ]; then
         case "$section" in *[!a-zA-Z0-9_]*) exit 2 ;; esac
         case "$band:$section" in 2g:*_2) radio=radio1 ;; 5g:*_5) radio=radio0 ;; *) exit 2 ;; esac
         [ "$(uci -q get "wireless.$radio.band")" = "$band" ]
-        if [ "$band:$ssid" = '2g:UniCube Options Pilot' ] &&
+        if [ -n "$pilot_name" ] && [ "$band:$ssid" = "2g:$pilot_name" ] &&
            ! uci -q get "wireless.$section" >/dev/null; then
             stage="legacy pilot identity"
             [ "$remove_pilot" = 0 ] && [ "$pilot_active" = 1 ]
             [ -f "$pilot" ] && [ ! -L "$pilot" ]
             grep -Fxq 'interface=uc-test1' "$pilot"
-            grep -Fxq 'ssid=UniCube Options Pilot' "$pilot"
-            iw dev uc-test1 info | grep -Eq '^[[:space:]]*ssid UniCube Options Pilot$'
+            grep -Fxq "ssid=$pilot_name" "$pilot"
+            iw dev uc-test1 info | sed -n 's/^[[:space:]]*ssid //p' | grep -Fxq "$pilot_name"
             printf "%s\n" uc-test1 >>"$work/removed-ifaces"
             remove_pilot=1
             continue
@@ -723,7 +811,7 @@ else
                 fi ;;
             *) exit 2 ;;
         esac
-        if [ "$band:$old:$next" = '2g:UniCube Options Pilot:UniCube Options Pilot' ] &&
+        if [ -n "$pilot_name" ] && [ "$band:$old:$next" = "2g:$pilot_name:$pilot_name" ] &&
            [ "$next_beacon" != -1 ]; then
             stage="edit temporary Options Pilot beacon"
             [ "$mode:$pmf" = "$next_mode:$next_pmf" ]

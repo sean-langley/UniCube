@@ -434,6 +434,46 @@ size_t uc_wlan_bindings(const char *config, struct uc_wlan_binding rows[UC_MAX_W
     return count;
 }
 
+bool uc_wlan_extract_multicast(char *config, const struct uc_wlan_binding *rows,
+                               size_t count, int values[UC_MAX_WLANS])
+{
+    char keys[UC_MAX_WLANS][48];
+    if (!count || count > UC_MAX_WLANS)
+        return false;
+
+    for (size_t i = 0; i < count; i++) {
+        char wlan[24], aaa[24];
+        values[i] = -1;
+        if (!find_wlan(config, rows[i].ssid, rows[i].five_ghz ? "wifi1" : "wifi0",
+                       wlan, aaa))
+            return false;
+        snprintf(keys[i], sizeof(keys[i]), "%s.mcast.enhance=", wlan);
+    }
+
+    char *out = config;
+    for (char *line = config; *line;) {
+        size_t len = strcspn(line, "\n"), size = len + (line[len] == '\n');
+        size_t i = 0;
+        for (; i < count; i++) {
+            size_t key = strlen(keys[i]);
+            if (len < key || memcmp(line, keys[i], key))
+                continue;
+            if (values[i] != -1 || len != key + 1 ||
+                (line[key] != '0' && line[key] != '1'))
+                return false;
+            values[i] = line[key] - '0';
+            break;
+        }
+        if (i == count) {
+            memmove(out, line, size);
+            out += size;
+        }
+        line += size;
+    }
+    *out = 0;
+    return true;
+}
+
 bool uc_wlan_steering_requested(const char *config, const struct uc_wlan_binding *binding,
                                 bool *enabled)
 {
@@ -862,7 +902,7 @@ static size_t plan_beacon_only(const char *current, const char *incoming,
     size_t size = uc_wlan_bindings(current, inventory), count = 0;
     for (size_t i = 0; i < size; i++) {
         const struct uc_wlan_binding *binding = &inventory[i];
-        if (binding->five_ghz || strcmp(binding->ssid, "UniCube Options Pilot"))
+        if (binding->five_ghz)
             continue;
         char *wlan = rows[count].wlan, *aaa = rows[count].aaa;
         struct uc_wlan_change change = {0};

@@ -510,6 +510,21 @@ static bool managed_version(struct json_object *root, const char *mgmt,
 }
 
 /* Resolve ACL targets by band and SSID using the attested interface inventory. */
+static const char *legacy_options_ssid(void)
+{
+    static char ssid[34];
+    FILE *file = fopen("/etc/unicube/native-pilot/options-input", "r");
+    ssid[0] = 0;
+    if (file) {
+        if (fgets(ssid, sizeof(ssid), file)) {
+            size_t length = strcspn(ssid, "\r\n");
+            ssid[length <= 32 ? length : 0] = 0;
+        }
+        fclose(file);
+    }
+    return ssid;
+}
+
 static bool lock_interface(const struct uc_wlan_binding *binding, char iface[16])
 {
     FILE *file = fopen("/etc/unicube/wireless-cutover/interfaces", "r");
@@ -764,7 +779,7 @@ static bool managed_wlan_missing(const char *incoming)
             }
         char iface[16];
         if (!known && (lock_interface(&old[i], iface) ||
-            (!old[i].five_ghz && !strcmp(old[i].ssid, "UniCube Options Pilot") &&
+            (!old[i].five_ghz && !strcmp(old[i].ssid, legacy_options_ssid()) &&
              access("/sys/class/net/br-lan/brif/uc-test1", F_OK) == 0)))
             return true;
     }
@@ -814,7 +829,7 @@ static bool live_wlan_acls_match(const char *incoming, int pilot_pmf)
             return false;
         if (!lock_interface(binding, iface)) {
             if (pilot_pmf < 0 || binding->five_ghz ||
-                strcmp(binding->ssid, "UniCube Options Pilot"))
+                strcmp(binding->ssid, legacy_options_ssid()))
                 return false;
             strcpy(iface, "uc-test1");
         }
@@ -1050,7 +1065,7 @@ static bool managed_wlan_edit(const char *baseline, const char *incoming, int pi
         char *expanded = realloc(saved, capacity);
         if (expanded) {
             saved = expanded;
-            uc_wlan_reconcile_options(saved, capacity, incoming, "UniCube Options Pilot",
+            uc_wlan_reconcile_options(saved, capacity, incoming, legacy_options_ssid(),
                                       "wifi0", true, (unsigned)pilot_pmf, "2", true);
         }
     }
@@ -1138,6 +1153,32 @@ static bool lock_delta_with_live_rssi(const char *before, const char *after,
     return ok;
 }
 
+/* Validate multicast preferences independently before comparing ACL scope. */
+static bool lock_delta_with_multicast(const char *before, const char *after,
+                                     struct uc_lock_delta *delta,
+                                     int requested[UC_MAX_WLANS])
+{
+    struct uc_wlan_binding bindings[UC_MAX_WLANS];
+    size_t count = uc_wlan_bindings(after, bindings);
+    int previous[UC_MAX_WLANS];
+    char *old = strdup(before), *next = strdup(after);
+    bool ok = old && next &&
+        uc_wlan_extract_multicast(old, bindings, count, previous) &&
+        uc_wlan_extract_multicast(next, bindings, count, requested) &&
+        lock_delta_with_live_rssi(old, next, delta);
+    if (ok) {
+        for (size_t i = 0; i < count; i++) {
+            if (previous[i] == requested[i])
+                requested[i] = -1;
+            else if (requested[i] == -1)
+                requested[i] = 0;
+        }
+    }
+    free(old);
+    free(next);
+    return ok;
+}
+
 static bool apply_client_lock(struct session *s, const char *baseline, char *incoming)
 {
     if (!access(LOCK_PENDING, F_OK))
@@ -1162,6 +1203,8 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
     if (previous)
         normalize_auto_power(previous);
     struct uc_lock_delta delta;
+    int multicast[UC_MAX_WLANS];
+    for (size_t i = 0; i < UC_MAX_WLANS; i++) multicast[i] = -1;
     char *wlan = read_baseline(WLAN_SNAPSHOT);
     if (wlan) {
         ignore_display_name(wlan);
@@ -1174,13 +1217,22 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
     if (!valid && wlan)
         valid = lock_delta_with_live_rssi(wlan, incoming, &delta) &&
             ((delta.added && !delta.removed) || live_wlan_acls_match(wlan, 2));
+    if (!valid && previous)
+        valid = lock_delta_with_multicast(previous, incoming, &delta, multicast) &&
+                live_wlan_acls_match(previous, 2);
+    if (!valid && wlan)
+        valid = lock_delta_with_multicast(wlan, incoming, &delta, multicast) &&
+                live_wlan_acls_match(wlan, 2);
     free(wlan);
     free(previous);
     free(base);
     if (!valid || !scoped_helper("/usr/libexec/unicube-lab/attest-five-wlans.sh",
                                  "--attest-lock-wlans", NULL))
         return false;
-    if (!(delta.added | delta.removed))
+    bool multicast_changed = false;
+    for (size_t i = 0; i < UC_MAX_WLANS; i++)
+        multicast_changed |= multicast[i] >= 0;
+    if (!multicast_changed && !(delta.added | delta.removed))
         return !s->lock_applied || save_lock_snapshot(s->lock_applied);
     struct uc_wlan_binding bindings[UC_MAX_WLANS];
     size_t binding_count = uc_wlan_bindings(incoming, bindings);
@@ -1198,7 +1250,7 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
         if (!binding)
             return false;
         if (!lock_interface(binding, interfaces[i])) {
-            if (binding->five_ghz || strcmp(binding->ssid, "UniCube Options Pilot") ||
+            if (binding->five_ghz || strcmp(binding->ssid, legacy_options_ssid()) ||
                 access("/sys/class/net/br-lan/brif/uc-test1", F_OK))
                 return false;
             strcpy(interfaces[i], "uc-test1");
@@ -1209,6 +1261,49 @@ static bool apply_client_lock(struct session *s, const char *baseline, char *inc
         args[count++] = interfaces[change->row - 1];
         args[count++] = change->add ? "add" : "remove";
         args[count++] = change->mac;
+    }
+    if (multicast_changed) {
+        FILE *plan = tmpfile();
+        if (!plan)
+            return false;
+        bool ok = true;
+        for (size_t i = 0; i < binding_count && ok; i++) {
+            char iface[16];
+            if (multicast[i] < 0)
+                continue;
+            ok = lock_interface(&bindings[i], iface) &&
+                 fprintf(plan, "multicast %s %d\n", iface, multicast[i]) > 0;
+        }
+        for (size_t i = 2; i < count && ok; i += 3)
+            ok = fprintf(plan, "lock %s %s %s\n", args[i], args[i+1], args[i+2]) > 0;
+        char pending[] = WLAN_SNAPSHOT ".XXXXXX";
+        int fd = ok ? mkstemp(pending) : -1;
+        FILE *snapshot = fd >= 0 ? fdopen(fd, "w") : NULL;
+        ok = snapshot && fputs(incoming, snapshot) >= 0 &&
+             !fflush(snapshot) && !fsync(fd) && !fflush(plan) && !fseek(plan, 0, SEEK_SET);
+        if (snapshot ? fclose(snapshot) : fd >= 0 && close(fd))
+            ok = false;
+        pid_t child = ok ? fork() : -1;
+        if (!child) {
+            if (dup2(fileno(plan), STDIN_FILENO) >= 0)
+                execl("/bin/sh", "sh", "/usr/libexec/unicube-lab/wlan-edit-apply.sh",
+                      "multicast", pending, (char *)NULL);
+            _exit(127);
+        }
+        fclose(plan);
+        int status;
+        pid_t result = child;
+        if (child > 0)
+            do { result = waitpid(child, &status, 0); } while (result < 0 && errno == EINTR);
+        if (fd >= 0)
+            unlink(pending);
+        if (child <= 0 || result != child || !WIFEXITED(status) || WEXITSTATUS(status) ||
+            !live_wlan_acls_match(incoming, 2) || !save_lock_snapshot(incoming))
+            return false;
+        free(s->lock_applied);
+        s->lock_applied = strdup(incoming);
+        fprintf(stderr, "UniCube multicast and client locks verified (%zu ACL changes)\n", delta.count);
+        return true;
     }
     size_t clients = 0;
     for (size_t i = 0; i < delta.count; i++) {
@@ -1513,7 +1608,7 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                             ignore_display_name(approved);
                             normalize_auto_power(approved);
                             char raw[11][16], pilot[5][16];
-                            if (uc_wlan_option_scope(approved, comparison, "UniCube Options Pilot",
+                            if (uc_wlan_option_scope(approved, comparison, legacy_options_ssid(),
                                                      radio_keys, 5, raw, pilot) &&
                                 radio_values_valid(raw + 6) &&
                                 scoped_helper(helper, "--health-wlan-options", pilot)) {
@@ -1522,7 +1617,7 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                                 second = "--management-radio5";
                             }
                             test_wlan = !radio5 && uc_wlan_pilot_edit(approved, comparison,
-                                                            "UniCube Options Pilot", pilot_ssid,
+                                                            legacy_options_ssid(), pilot_ssid,
                                                             radio_values);
                             if (test_wlan)
                                 second = "--management-wlan-options";
@@ -1539,7 +1634,7 @@ static unsigned apply_reply(struct session *s, const char *path, bool enroll,
                                     if (expanded) {
                                         approved = expanded;
                                         uc_wlan_reconcile_options(approved, capacity, comparison,
-                                                                   "UniCube Options Pilot", "wifi0", true, pmf,
+                                                                   legacy_options_ssid(), "wifi0", true, pmf,
                                                                    live_options[1], true);
                                     }
                                     break;

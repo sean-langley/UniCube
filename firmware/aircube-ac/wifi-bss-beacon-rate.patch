@@ -1,5 +1,13 @@
 --- a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
 +++ b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
+@@ -43,5 +43,6 @@
+-	if (config.multicast_to_unicast || config.proxy_arp)
++	// UniCube keeps isolation independent
++	if (config.proxy_arp)
+ 		config.ap_isolate = 1;
+ 
+ 	if (config.proxy_arp)
+ 		set_default(config, 'na_mcast_to_ucast', true);
 @@ -539,6 +539,14 @@
  
  	config.start_disabled = data.ap_start_disabled;
