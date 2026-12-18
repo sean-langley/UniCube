@@ -5,13 +5,13 @@ UniCube lets an OpenWrt airCube AC join UniFi as an AC In-Wall (AC IW), the clos
 ## What changed
 
 - **Opt-in UniFi SSH public keys.** UniCube validates key-only configuration pushes and updates its managed block in Dropbear. Existing local keys are preserved. The UniFi key list is site-wide, and acceptance is enabled locally per UniCube device.
-- **Verified after flashing r70.** Bedroom AP returned Online with the same enrollment, wired SSH, all three production SSIDs, and a full-duplex GbE uplink. Replayed UniFi pushes then added and removed a disposable Ed25519 key on Bedroom AP. Dropbear accepted it after the add and denied it after removal. The original key file matched byte-for-byte, and wired SSH with the existing key still worked. Site-wide settings were untouched.
+- **Verified after flashing r70.** the test AP returned Online with the same enrollment, wired SSH, all three production SSIDs, and a full-duplex GbE uplink. Replayed UniFi pushes then added and removed a disposable Ed25519 key on the test AP. Dropbear accepted it after the add and denied it after removal. The original key file matched byte-for-byte, and wired SSH with the existing key still worked. Site-wide settings were untouched.
 
 ## Compatibility matrix
 
 | Feature | Status | Tested scope |
 | --- | --- | --- |
-| Adoption, existing enrollment, wired SSH and GbE uplink | Verified on r70 | Bedroom AP returned Online at its existing IP with the original key and enrollment. UniFi reported GbE. |
+| Adoption, existing enrollment, wired SSH and GbE uplink | Verified on r70 | the test AP returned Online at its existing IP with the original key and enrollment. UniFi reported GbE. |
 | SSH public-key add and remove | Verified on r70 with replay | Authenticated UniFi-format pushes, a fresh login with the disposable key, and denial after removal. |
 | Live controller delivery of SSH key changes | Implemented, unverified | The site-wide key list stayed unchanged during the hardware replay. |
 | Production SSIDs after reboot | Verified on r70 | All three production SSIDs passed live WLAN checks. |
