@@ -51,26 +51,54 @@ verify() {
         [ "$(read_slot "${row%% *}")" = "$row" ] || return 1
     done <"$1"
 }
+verify_managed_slots() {
+    baseline || return 1
+    for slot in $(seq 100 115); do
+        expected=$(awk -v slot="$slot" '$1 == slot { print; found=1 }
+            END { if (!found) print slot, slot }' "$1")
+        [ "$(read_slot "$slot")" = "$expected" ] || return 1
+    done
+}
 state=/etc/unicube/port-profiles
 runtime=/tmp/unicube-port-profiles
 umask 077
-exec 9>>/tmp/unicube-management.lock
-flock -x 9
+if [ "${UNICUBE_PORT_LOCK_HELD:-0}" != 1 ]; then
+    exec 9>>/tmp/unicube-management.lock
+    flock -x 9
+fi
 case "${1:-}" in
     apply) [ "$#" = 2 ]; requested=$2 ;;
     replay) [ -f "$state" ] || exit 0; requested=$(cat "$state") ;;
-    health) [ -f "$state" ] || exit 0; requested=$(cat "$state") ;;
+    health)
+        [ "$#" -le 2 ]
+        saved=-:-
+        if [ -f "$state" ]; then saved=$(cat "$state"); fi
+        if [ "$#" = 1 ] && [ "$saved" = -:- ]; then exit 0; fi
+        requested=${2:-$saved}
+        [ "$requested" = "$saved" ]
+        ;;
     *) exit 2 ;;
 esac
 baseline
 [ ! -e /tmp/unicube-controller-port2-vlan99 ]
 [ ! -e /tmp/unicube-vlan99/pending ]
 [ ! -e /tmp/unicube-vlan99/confirmed ]
-[ -z "$(uci changes network)" ]
+# Read-only switch attestation also runs while a management trial has staged
+# its network changes. Switch writes still require a clean UCI transaction.
+[ "$1" = health ] || [ -z "$(uci changes network)" ]
+snapshot=/etc/unicube/wlan-edit-config
+staged_snapshot=${UNICUBE_PORT_SNAPSHOT:-}
+if [ -n "$staged_snapshot" ]; then
+    case "$staged_snapshot" in "$snapshot".??????) ;; *) exit 1 ;; esac
+    [ "$1" = apply ] && [ -f "$staged_snapshot" ] &&
+        [ ! -L "$staged_snapshot" ] && [ ! -L "$snapshot" ] &&
+        { [ ! -e "$snapshot" ] || [ -f "$snapshot" ]; }
+fi
 dir=$(mktemp -d /tmp/unicube-port-profile.XXXXXX)
 dirty=0
 pending=
 saved_runtime=0
+saved_profile=0
 cleanup() {
     rc=$?
     trap - EXIT
@@ -82,6 +110,13 @@ cleanup() {
     if [ "$rc" != 0 ] && [ "$saved_runtime" = 1 ]; then
         if [ -f "$dir/old-runtime" ]; then mv "$dir/old-runtime" "$runtime"; else rm -f "$runtime"; fi
     fi
+    if [ "$rc" != 0 ] && [ "$saved_profile" = 1 ]; then
+        if [ -f "$dir/old-profile" ]; then
+            mv "$dir/old-profile" "$state" || logger -t unicube 'LAN port profile persistence rollback failed'
+        else
+            rm -f "$state" || logger -t unicube 'LAN port profile persistence rollback failed'
+        fi
+    fi
     [ -z "$pending" ] || rm -f "$pending"
     rm -rf "$dir"
     exit "$rc"
@@ -90,7 +125,12 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 plan "$requested" >"$dir/plan"
 if [ "$1" = health ]; then
-    verify "$dir/plan"
+    if [ "$requested" = -:- ]; then
+        [ ! -e "$runtime" ]
+    else
+        [ -f "$runtime" ] && [ "$(cat "$runtime")" = "$requested" ]
+    fi
+    verify_managed_slots "$dir/plan"
     exit
 fi
 if [ -f "$runtime" ]; then
@@ -126,12 +166,16 @@ attest
 if ! cmp -s "$dir/before" "$dir/after"; then
     dirty=1
     program "$dir/after"
-    verify "$dir/after"
     attest
 fi
+verify_managed_slots "$dir/plan"
 printf '%s\n' "$requested" >"$dir/runtime"
 mv "$dir/runtime" "$runtime"
 saved_runtime=1
+if [ "$1" = apply ]; then
+    if [ -f "$state" ]; then cp -p "$state" "$dir/old-profile"; fi
+    saved_profile=1
+fi
 if [ "$1" = apply ] && [ "$requested" = "-:-" ]; then
     rm -f "$state"
 elif [ "$1" = apply ]; then
@@ -139,5 +183,6 @@ elif [ "$1" = apply ]; then
     printf '%s\n' "$requested" >"$pending"
     mv "$pending" "$state"
 fi
-dirty=0
 [ "$requested" != "-:-" ] || rm -f "$runtime"
+[ -z "$staged_snapshot" ] || mv -f "$staged_snapshot" "$snapshot"
+dirty=0

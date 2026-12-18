@@ -145,6 +145,9 @@ command -v hostapd_cli >/dev/null
 operation=${1:-edit}
 snapshot=${2:-}
 shared_minimum=${3:-} shared_basic=${4:-} shared_legacy=${5:-}
+port_profile=${6:-}
+lock_snapshot=${7:-}
+lock_config=/etc/unicube/client-lock-config
 shared_radio=radio1
 if [ -n "$shared_minimum" ]; then
     case "$operation" in
@@ -340,14 +343,22 @@ apply_steering() {
 }
 
 rollback() {
+    restored=1
     uci -q revert wireless || :
     if [ -f "$work/pilot.original" ]; then
         rm -f "$pilot.unicube-new"
-        cp -p "$work/pilot.original" "$pilot" || return 1
+        cp -p "$work/pilot.original" "$pilot" || restored=0
     fi
     if [ -f "$work/locks.original" ]; then
         rm -f /etc/unicube/client-locks.unicube-new
-        cp -p "$work/locks.original" /etc/unicube/client-locks || return 1
+        cp -p "$work/locks.original" /etc/unicube/client-locks || restored=0
+    fi
+    if [ -f "$work/lock-config-replaced" ]; then
+        if [ -f "$work/lock-config.original" ]; then
+            cp -p "$work/lock-config.original" "$lock_config" || restored=0
+        else
+            rm -f "$lock_config" || restored=0
+        fi
     fi
     cp -p "$work/wireless" /etc/config/wireless &&
     cp -p "$work/wireless" "$root/candidate/wireless" &&
@@ -357,11 +368,12 @@ rollback() {
     apply_isolation "$work/interfaces" &&
     apply_steering "$work/interfaces" &&
     replay_existing_locks &&
-    { [ "$operation" != multicast ] || while read -r iface action mac; do
+    { [ ! -f "$work/acl-prior" ] || while read -r iface action mac; do
         UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" "$action" "$mac" || return 1
     done <"$work/acl-prior"; } &&
     restore_pilot && "$attest" --attest-wlans &&
-    radius_phase=old verify_edited_radius
+    radius_phase=old verify_edited_radius || restored=0
+    [ "$restored" = 1 ]
 }
 stage=preflight
 finish() {
@@ -602,10 +614,59 @@ stage_creation() {
 
 if [ "$operation" = multicast ]; then
     stage=multicast-preflight
+    if [ -n "$lock_snapshot" ]; then
+        case "$lock_snapshot" in "$lock_config".??????) ;; *) exit 2 ;; esac
+        [ -f "$lock_snapshot" ] && [ ! -L "$lock_snapshot" ] &&
+            [ ! -L "$lock_config" ]
+        if [ -e "$lock_config" ]; then
+            [ -f "$lock_config" ]
+            cp -p "$lock_config" "$work/lock-config.original"
+        fi
+    fi
     grep -Fq 'UniCube keeps isolation independent' /usr/share/ucode/wifi/ap.uc
     : >"$work/multicast"
     : >"$work/acl"
+    channel= channel24= width= power= rssi5= rssi24=
     while read -r kind iface value mac extra; do
+        if [ "$kind" = rssi ]; then
+            [ -z "$mac$extra" ]
+            case "$value" in 0|-[3-9][0-9]) [ "$value" -ge -94 ] ;; *) exit 2 ;; esac
+            case "$iface" in
+                radio0) [ -z "$rssi5" ]; rssi5=$value ;;
+                radio1) [ -z "$rssi24" ]; rssi24=$value ;;
+                *) exit 2 ;;
+            esac
+            printf '%s\n' "$iface" >>"$work/radios"
+            continue
+        fi
+        if [ "$kind" = power ]; then
+            [ -z "$power$mac$extra" ]
+            case "$iface:$value" in
+                radio0:auto|radio0:12) power=$value ;;
+                *) exit 2 ;;
+            esac
+            printf '%s\n' radio0 >>"$work/radios"
+            continue
+        fi
+        if [ "$kind" = width ]; then
+            [ -z "$width$mac$extra" ]
+            case "$iface:$value" in
+                radio0:11naht40|radio0:11naht80) width=${value#11naht} ;;
+                *) exit 2 ;;
+            esac
+            printf '%s\n' radio0 >>"$work/radios"
+            continue
+        fi
+        if [ "$kind" = channel ]; then
+            [ -z "$mac$extra" ]
+            case "$iface:$value" in
+                radio0:36|radio0:44) [ -z "$channel" ]; channel=$value ;;
+                radio1:auto|radio1:1|radio1:6|radio1:11) [ -z "$channel24" ]; channel24=$value ;;
+                *) exit 2 ;;
+            esac
+            printf '%s\n' "$iface" >>"$work/radios"
+            continue
+        fi
         case "$iface" in phy[01]-ap[0-9]) ;; *) exit 2 ;; esac
         awk -v i="$iface" '$1==i {n++} END {exit n!=1}' "$work/interfaces"
         case "$kind:$value:$extra" in
@@ -620,7 +681,24 @@ if [ "$operation" = multicast ]; then
             *) exit 2 ;;
         esac
     done
-    [ -s "$work/multicast" ]
+    [ -n "$channel$channel24$width$power$rssi5$rssi24$port_profile" ] || [ -s "$work/multicast" ]
+    if [ -n "$channel24" ]; then
+        [ "$(uci get wireless.radio1.htmode)" = HT20 ]
+        if [ "$channel24" != auto ]; then
+            iw phy phy1 channels | awk -v ch="$channel24" '
+                /MHz \[/ {selected=$4=="["ch"]"; found+=selected}
+                selected && tolower($0) ~ /disabled|radar|no ir/ {bad=1}
+                END {exit !(found==1 && !bad)}'
+        fi
+    fi
+    if [ -n "$channel" ]; then
+        case "$(uci get wireless.radio0.htmode)" in VHT40|VHT80) ;; *) exit 2 ;; esac
+        iw phy phy0 channels | awk -v ch="$channel" '
+            /MHz \[/ {selected=$4=="["ch"]"; found+=selected}
+            selected && tolower($0) ~ /disabled|radar|no ir/ {bad=1}
+            END {exit !(found==1 && !bad)}'
+    fi
+    : >"$work/multicast-live"
     sort -u "$work/radios" -o "$work/radios"
     ledger=/etc/unicube/client-locks
     [ -f "$ledger" ] && [ ! -L "$ledger" ]
@@ -632,6 +710,22 @@ if [ "$operation" = multicast ]; then
         printf '%s %s %s\n' "$iface" "$prior" "$mac" >>"$work/acl-prior"
     done <"$work/acl"
     dirty=1
+    if [ -n "$channel" ]; then uci set "wireless.radio0.channel=$channel"; fi
+    if [ -n "$width" ]; then uci set "wireless.radio0.htmode=VHT$width"; fi
+    case "$power" in
+        auto) uci -q delete wireless.radio0.txpower || : ;;
+        12) uci set wireless.radio0.txpower=12 ;;
+    esac
+    if [ -n "$channel24" ]; then uci set "wireless.radio1.channel=$channel24"; fi
+    for target in "0:$rssi5" "1:$rssi24"; do
+        radio=${target%:*}
+        threshold=${target#*:}
+        case "$threshold" in
+            '') ;;
+            0) uci -q delete "wireless.radio$radio.rssi_reject_assoc_rssi" || : ;;
+            *) uci set "wireless.radio$radio.rssi_reject_assoc_rssi=$threshold" ;;
+        esac
+    done
     while read -r iface value; do
         radio="radio$(printf '%s' "$iface" | cut -c4)"
         ssid=$(awk -v i="$iface" '$1==i {print substr($0,length($1)+2)}' "$work/interfaces")
@@ -651,6 +745,41 @@ if [ "$operation" = multicast ]; then
     restart
     wait_live "$work/interfaces" "$work/old-live"
     stage=multicast-verify
+    for target in "0:$rssi5" "1:$rssi24"; do
+        radio=${target%:*}
+        threshold=${target#*:}
+        [ -n "$threshold" ] || continue
+        [ "$(uci -q get "wireless.radio$radio.rssi_reject_assoc_rssi" || printf 0)" = "$threshold" ]
+        awk -v threshold="$threshold" '
+            /^bss=/ { exit }
+            /^interface=/ { interface=1 }
+            /^rssi_reject_assoc_rssi=/ {
+                seen++
+                if ($0 != "rssi_reject_assoc_rssi=" threshold) invalid=1
+            }
+            END { exit (!interface || invalid || seen > 1 || (!seen && threshold != "0")) }
+        ' "/var/run/hostapd-phy$radio.conf"
+    done
+    if [ -n "$power" ]; then
+        [ "$(uci -q get wireless.radio0.txpower || :)" = "${power#auto}" ]
+        iw dev | awk -v power="$power" '
+            $1=="Interface" {selected=$2 ~ /^phy0-ap[0-9]+$/; expected+=selected}
+            selected && $1=="txpower" {seen++; if (power=="auto" ? $2<=0 : $2!=power) bad=1}
+            END {exit !(expected && seen==expected && !bad)}'
+    fi
+    if [ -n "$channel$width" ]; then
+        iw dev | awk -v ch="$channel" -v width="$width" '
+            $1=="Interface" {selected=$2 ~ /^phy0-ap[0-9]+$/}
+            selected && $1=="channel" {found++; if ((ch!="" && $2!=ch) || (width!="" && $6!=width)) bad=1}
+            END {exit !(found && !bad)}'
+    fi
+    if [ -n "$channel24" ]; then
+        [ "$(uci get wireless.radio1.channel)" = "$channel24" ]
+        iw dev | awk -v ch="$channel24" '
+            $1=="Interface" {selected=$2 ~ /^phy1-ap[0-9]+$/}
+            selected && $1=="channel" {found++; if (ch!="auto" && $2!=ch) bad=1}
+            END {exit !(found && !bad)}'
+    fi
     while read -r iface value isolated; do
         awk -F= -v i="$iface" -v v="$value" -v iso="$isolated" '
             $1=="interface" || $1=="bss" {active=$2==i; found+=active}
@@ -673,10 +802,24 @@ if [ "$operation" = multicast ]; then
     cat "$work/acl" >>"$work/locks.next"
     cp -p "$work/locks.next" "$ledger.unicube-new"
     mv -f "$ledger.unicube-new" "$ledger"
+    while read -r iface action mac; do
+        [ "$(UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" status "$mac")" = "$action" ]
+    done <"$work/acl"
     "$attest" --attest-lock-wlans
     uci commit wireless
     cp -p /etc/config/wireless "$root/candidate/wireless"
-    [ -z "$snapshot" ] || mv -f "$snapshot" /etc/unicube/wlan-edit-config
+    if [ -n "$lock_snapshot" ]; then
+        touch "$work/lock-config-replaced"
+        mv -f "$lock_snapshot" "$lock_config"
+    fi
+    if [ -n "$port_profile" ]; then
+        stage=port-profile-commit
+        [ -n "$snapshot" ]
+        UNICUBE_PORT_LOCK_HELD=1 UNICUBE_PORT_SNAPSHOT="$snapshot" \
+            "$lib/port-profiles.sh" apply "$port_profile"
+    else
+        [ -z "$snapshot" ] || mv -f "$snapshot" /etc/unicube/wlan-edit-config
+    fi
     dirty=0
     exit 0
 fi
@@ -699,7 +842,12 @@ if [ "$operation" = create ]; then
 elif [ "$operation" = remove ]; then
     : >"$work/remove.batch"
     : >"$work/removed-ifaces"
+    : >"$work/remove-acl"
     while IFS='|' read -r band section ssid; do
+        if [ "$band" = acl ] && [ -z "$section$ssid" ]; then
+            cat >"$work/remove-acl"
+            break
+        fi
         case "$section" in uc_*_[25]) ;; *) exit 2 ;; esac
         case "$section" in *[!a-zA-Z0-9_]*) exit 2 ;; esac
         case "$band:$section" in 2g:*_2) radio=radio1 ;; 5g:*_5) radio=radio0 ;; *) exit 2 ;; esac
@@ -764,6 +912,20 @@ elif [ "$operation" = remove ]; then
             esac
         done <"$work/pin"
     done <"$work/radios"
+    if [ -s "$work/remove-acl" ]; then
+        [ -f /etc/unicube/client-locks ] && [ ! -L /etc/unicube/client-locks ]
+        awk 'NF!=3 || seen[$1 FS $3]++ {exit 1}' "$work/remove-acl"
+        : >"$work/acl-prior"
+        while read -r iface action mac; do
+            case "$iface:$action" in phy[01]-ap[0-7]:add|phy[01]-ap[0-7]:remove) ;; *) exit 2 ;; esac
+            grep -Eq "^$iface " "$work/expected"
+            printf '%s\n' "$mac" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
+            prior=$(UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" status "$mac")
+            stored=$(UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" file-status "$mac")
+            [ "$prior" = "$stored" ] && [ "$prior" != "$action" ]
+            printf '%s %s %s\n' "$iface" "$prior" "$mac" >>"$work/acl-prior"
+        done <"$work/remove-acl"
+    fi
     stage=staging
     dirty=1
     if [ -s "$work/remove.batch" ]; then
@@ -1006,6 +1168,20 @@ if [ "$operation" = remove ]; then
     fi
 fi
 replay_existing_locks
+if [ "$operation" = remove ] && [ -s "$work/remove-acl" ]; then
+    stage=survivor-acl
+    while read -r iface action mac; do
+        UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" "$action" "$mac"
+        [ "$(UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" status "$mac")" = "$action" ]
+        [ "$(UNICUBE_LOCK_HELD=1 "$lib/lock-ap-live.sh" "$iface" file-status "$mac")" = "$action" ]
+    done <"$work/remove-acl"
+    awk 'FILENAME==ARGV[1] {replace[$1 FS $3]=1; next} !(($1 FS $3) in replace)' \
+        "$work/remove-acl" "$ledger" >"$work/locks.next"
+    cat "$work/remove-acl" >>"$work/locks.next"
+    cp -p "$ledger" "$ledger.unicube-new"
+    cat "$work/locks.next" >"$ledger.unicube-new"
+    mv -f "$ledger.unicube-new" "$ledger"
+fi
 stage=pilot-restore
 if [ "$remove_pilot" = 0 ]; then
     restore_pilot
@@ -1023,5 +1199,12 @@ uci commit wireless
 cp -p /etc/config/wireless "$root/candidate/wireless"
 cp -p "$work/expected" "$root/interfaces"
 "$attest" --attest-wlans
-[ -z "$snapshot" ] || mv -f "$snapshot" /etc/unicube/wlan-edit-config
+if [ -n "$port_profile" ]; then
+    stage=port-profile-commit
+    [ -n "$snapshot" ]
+    UNICUBE_PORT_LOCK_HELD=1 UNICUBE_PORT_SNAPSHOT="$snapshot" \
+        "$lib/port-profiles.sh" apply "$port_profile"
+else
+    [ -z "$snapshot" ] || mv -f "$snapshot" /etc/unicube/wlan-edit-config
+fi
 dirty=0

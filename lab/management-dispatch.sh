@@ -3,6 +3,23 @@ set -eu
 base=/etc/unicube/management
 guard=/usr/libexec/unicube-lab/management-rollback.sh
 attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
+verify_port_radio_rssi() {
+    for pair in "0:$1" "1:$2"; do
+        radio=${pair%:*}; rssi=${pair#*:}
+        [ -n "$rssi" ] || continue
+        [ "$(uci -q get "wireless.radio$radio.rssi_reject_assoc_rssi" || printf 0)" = "$rssi" ] || return 1
+        awk -v rssi="$rssi" '
+            /^bss=/ { exit }
+            /^interface=/ { interface=1 }
+            /^rssi_reject_assoc_rssi=/ {
+                seen++
+                if ($0 != "rssi_reject_assoc_rssi=" rssi) invalid=1
+            }
+            END { exit (!interface || invalid || seen > 1 || (!seen && rssi != "0")) }
+        ' "/var/run/hostapd-phy$radio.conf" || return 1
+    done
+}
+
 case "${1:-}" in
     --management-wlan-options|--health-wlan-options|--restore-wlan-options)
         root=/tmp/unicube-options-pilot
@@ -60,7 +77,7 @@ case "${1:-}" in
             restore_acl=$acl
             set -- --management-wlan-options 1 2 1 "$pmf" "$mode"
         fi
-        if [ ! -x "$root/native-add-wlan.sh" ] && [ "$1" = --management-wlan-options ]; then
+        if [ ! -x "$root/native-add-wlan.sh" ] && [ "$1" != --health-wlan-options ]; then
             mkdir -p -m 710 "$root"
             mkdir -p -m 750 "$root/pilot"
             chgrp network "$root" "$root/pilot"
@@ -126,15 +143,67 @@ case "${1:-}" in
     --attest-five|--attest-lock-wlans|--attest-wlans) exec "$attest" "$1" ;;
     --management-port-profiles)
         [ "$#" = 7 ]
-        for pair in "0:$2" "1:$3"; do
-            radio=${pair%:*}; rssi=${pair#*:}
-            [ "$(uci -q get "wireless.radio$radio.rssi_reject_assoc_rssi" || printf 0)" = "$rssi" ]
-            grep -Fxq "rssi_reject_assoc_rssi=$rssi" "/var/run/hostapd-phy$radio.conf"
-        done
+        [ -n "$2" ] && [ -n "$3" ]
+        if [ -n "$4$5" ] || ! verify_port_radio_rssi "$2" "$3"; then
+            channel5=${4:-$(uci get wireless.radio0.channel)}
+            case "${6%%:*}" in
+                11naht40|11naht80) mode=${6%%:*} ;;
+                '')
+                    case "$(uci get wireless.radio0.htmode)" in
+                        VHT40) mode=11naht40 ;;
+                        VHT80) mode=11naht80 ;;
+                        *) exit 2 ;;
+                    esac ;;
+                *) exit 2 ;;
+            esac
+            case "$6" in
+                *:auto) power=auto; dbm=0 ;;
+                *:12) power=custom; dbm=12 ;;
+                *:*) exit 2 ;;
+                *)
+                    case "$(uci -q get wireless.radio0.txpower || :)" in
+                        '') power=auto; dbm=0 ;;
+                        12) power=custom; dbm=12 ;;
+                        *) exit 2 ;;
+                    esac ;;
+            esac
+            exec /usr/libexec/unicube-lab/radio5-apply.sh apply "$channel5" "$mode" "$power" "$dbm" "$5" "$2" "$3" "$7"
+        fi
         exec /usr/libexec/unicube-lab/port-profiles.sh apply "$7" ;;
     --health-port-profiles)
-        /usr/libexec/unicube-lab/port-profiles.sh health
-        exec "$attest" --attest-wlans ;;
+        [ "$#" = 7 ]
+        [ -z "$6" ] || [ -n "$4" ]
+        /usr/libexec/unicube-lab/port-profiles.sh health "$7"
+        verify_port_radio_rssi "$2" "$3"
+        case "$6" in
+            11naht40:auto|11naht80:auto)
+                /usr/libexec/unicube-lab/radio5-apply.sh health "$4" "${6%%:*}" auto 0 "$5" "$2" "$3" ;;
+            11naht40:12|11naht80:12)
+                /usr/libexec/unicube-lab/radio5-apply.sh health "$4" "${6%%:*}" custom 12 "$5" "$2" "$3" ;;
+            *:*) exit 2 ;;
+        esac
+        if [ -n "$4" ]; then
+            [ "$(uci get wireless.radio0.channel)" = "$4" ]
+            mode=${6%%:*}
+            case "$mode" in
+                '') width= ;;
+                11naht40|11naht80) width=${mode#11naht}
+                    [ "$(uci get wireless.radio0.htmode)" = "VHT$width" ] ;;
+                *) exit 2 ;;
+            esac
+            iw dev | awk -v ch="$4" -v width="$width" '
+                $1=="Interface" {selected=$2 ~ /^phy0-ap[0-9]+$/}
+                selected && $1=="channel" {found++; if ($2!=ch || (width!="" && $6!=width)) bad=1}
+                END {exit !(found && !bad)}'
+        fi
+        if [ -n "$5" ]; then
+            [ "$(uci get wireless.radio1.channel)" = "$5" ]
+            iw dev | awk -v ch="$5" '
+                $1=="Interface" {selected=$2 ~ /^phy1-ap[0-9]+$/}
+                selected && $1=="channel" {found++; if (ch!="auto" && $2!=ch) bad=1}
+                END {exit !(found && !bad)}'
+        fi
+        exec "$attest" --attest-lock-wlans ;;
     --management-port2-tagged|--management-port2-default)
         [ "$#" = 2 ]
         case "$2" in *:*:*) ;; *) exit 2 ;; esac
@@ -144,13 +213,24 @@ case "${1:-}" in
         /usr/libexec/unicube-lab/vlan99-trial.sh remove
         exec "$attest" --attest-wlans
         ;;
-    --management-static-values)
-        [ "$#" = 6 ]
+    --management-static-values|--health-management-static-values)
+        [ "$#" = 6 ] || [ "$#" = 7 ]
+        UNICUBE_MANAGEMENT_CHANNEL=${7:-}
+        export UNICUBE_MANAGEMENT_CHANNEL
         mode=static
         prefix=$(printf '%s\n' "$3" | awk -F. '{ for (i=1;i<=4;i++) for (v=$i;v>0;v=int(v/2)) n+=v%2; print n }')
         requested_ip="$2/$prefix"
         requested_gateway=$4
         requested_dns="$5 $6"
+        if [ "$1" = --health-management-static-values ]; then
+            [ "$(uci -q get network.lan.device)" = br-lan ] &&
+                [ "$(uci -q get network.lan.proto)" = static ] &&
+                [ -z "$(uci changes network)" ] &&
+                [ "$(uci -q get network.lan.ipaddr)" = "$requested_ip" ] &&
+                [ "$(uci -q get network.lan.gateway)" = "$requested_gateway" ] &&
+                [ "$(uci -q get network.lan.dns)" = "$requested_dns" ]
+            exit
+        fi
         ;;
     --management-static) mode=static ;;
     --management-dhcp) mode=dhcp ;;
@@ -174,20 +254,27 @@ if [ "$mode" = static ]; then
         requested_dns=$(sed -n 's/^add_list network.lan.dns=//p' "$candidate" | xargs)
     fi
 fi
-if [ "$(uci -q get network.lan.proto)" = "$mode" ] &&
+# A pending trial must go through the version and source-address checks
+# even when the staged network settings already match this request.
+if [ "$("$guard" status)" = pending ]; then
+    "$guard" confirm "$candidate" "${UNICUBE_INFORM_SOURCE:-}"
+    exit
+fi
+if [ -z "${UNICUBE_MANAGEMENT_SNAPSHOT:-}" ] && [ -z "${UNICUBE_MANAGEMENT_CHANNEL:-}" ] &&
+   [ "$(uci -q get network.lan.proto)" = "$mode" ] &&
    [ -z "$(uci changes network)" ]; then
     if [ "$mode" = dhcp ]; then
+        "$guard" health-dhcp "${UNICUBE_INFORM_SOURCE:-}"
         exec "$attest" --attest-wlans
     fi
     if [ "$(uci -q get network.lan.ipaddr)" = "$requested_ip" ] &&
        [ "$(uci -q get network.lan.gateway)" = "$requested_gateway" ] &&
        [ "$(uci -q get network.lan.dns)" = "$requested_dns" ]; then
+        source_ip=${UNICUBE_INFORM_SOURCE:-}
+        [ "$source_ip" = "${requested_ip%/*}" ]
+        "$guard" health-static "$source_ip"
         exec "$attest" --attest-wlans
     fi
-fi
-if [ "$("$guard" status)" = pending ]; then
-    "$guard" confirm "$candidate" "${UNICUBE_INFORM_SOURCE:-}"
-    exit
 fi
 "$guard" trial "$candidate"
 # Wait for a subsequent authenticated inform before acknowledging UniFi.

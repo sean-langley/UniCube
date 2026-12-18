@@ -271,7 +271,7 @@ static void add_experience(struct json_object *vap, struct json_object *stations
 }
 
 static unsigned add_stations(struct json_object *vap, const struct bss *bss,
-                             bool five_ghz, char *buffer, unsigned *remaining,
+                             bool five_ghz, const char *ap_mac, char *buffer, unsigned *remaining,
                              struct experience *experience)
 {
     static const struct { const char *input, *key; } counters[] = {
@@ -302,6 +302,8 @@ static unsigned add_stations(struct json_object *vap, const struct bss *bss,
             if (!strncmp(line, "authorized:", 11) &&
                 !strcmp(line + 11 + strspn(line + 11, " \t"), "yes")) {
                 authorized = true;
+                json_object_object_add(station, "active", json_object_new_boolean(true));
+                json_object_object_add(station, "ap_mac", json_object_new_string(ap_mac));
                 json_object_object_add(station, "authorized", json_object_new_boolean(true));
                 json_object_object_add(station, "state", json_object_new_int(15));
                 json_object_object_add(station, "radio", json_object_new_string(five_ghz ? "na" : "ng"));
@@ -341,8 +343,10 @@ static struct json_object *make_bss(const struct bss *bss,
     if (!row)
         return NULL;
     json_object_object_add(row, "name", json_object_new_string(devname));
-    if (*id)
+    if (*id) {
         json_object_object_add(row, "id", json_object_new_string(id));
+        json_object_object_add(row, "wlanconf_id", json_object_new_string(id));
+    }
     json_object_object_add(row, "radio_name", json_object_new_string(five_ghz ? "wifi1" : "wifi0"));
     json_object_object_add(row, "radio", json_object_new_string(five_ghz ? "na" : "ng"));
     json_object_object_add(row, "essid", json_object_new_string(ssid));
@@ -437,10 +441,38 @@ static struct json_object *radio_row(struct json_object *table, const char *name
     return row;
 }
 
+/* The inform field rssi is SNR in dB. Keep signal and noise in dBm. */
+static void add_station_snr(struct json_object *table, const char *mode_name, int floor)
+{
+    for (size_t i = 0; i < json_object_array_length(table); i++) {
+        struct json_object *vap = json_object_array_get_idx(table, i);
+        struct json_object *mode, *stations;
+        if (!json_object_object_get_ex(vap, "radio", &mode) ||
+            strcmp(json_object_get_string(mode), mode_name) ||
+            !json_object_object_get_ex(vap, "sta_table", &stations))
+            continue;
+        for (size_t j = 0; j < json_object_array_length(stations); j++) {
+            struct json_object *station = json_object_array_get_idx(stations, j);
+            struct json_object *signal;
+            if (!json_object_object_get_ex(station, "signal", &signal))
+                continue;
+            int dbm = json_object_get_int(signal);
+            if (dbm >= 0)
+                continue;
+            int snr = dbm - floor;
+            json_object_object_add(station, "rssi", json_object_new_int(snr > 0 ? snr : 0));
+            json_object_object_add(station, "noise", json_object_new_int(floor));
+        }
+    }
+}
+
 void uc_radio_stats(struct json_object *root, const char *managed_ssid, const char *devname,
                     const char *id, bool five_ghz,
                     const struct uc_wlan_binding *bindings, size_t count)
 {
+    struct json_object *device_mac;
+    const char *ap_mac = json_object_object_get_ex(root, "mac", &device_mac) ?
+        json_object_get_string(device_mac) : "";
     char buffer[8192];
     long long deadline = milliseconds() + 2000;
     if (!read_iw(buffer, sizeof(buffer), NULL, NULL, deadline))
@@ -489,7 +521,7 @@ void uc_radio_stats(struct json_object *root, const char *managed_ssid, const ch
             if (!survey_interface[high])
                 survey_interface[high] = bss->ifname;
             if (read_iw(buffer, sizeof(buffer), bss->ifname, "station", deadline))
-                station_count[high] += add_stations(vap, bss, high, buffer, &remaining,
+                station_count[high] += add_stations(vap, bss, high, ap_mac, buffer, &remaining,
                                                     &experience[high]);
             else
                 complete[high] = false;
@@ -497,8 +529,10 @@ void uc_radio_stats(struct json_object *root, const char *managed_ssid, const ch
         }
         if (json_object_array_length(table))
             json_object_object_add(root, "vap_table", table);
-        else
+        else {
             json_object_put(table);
+            table = NULL;
+        }
     }
     if (complete[0] && complete[1] && observed[0] + observed[1] && length < UC_MAX_WLANS) {
         int total = (int)(station_count[0] + station_count[1]);
@@ -567,6 +601,9 @@ void uc_radio_stats(struct json_object *root, const char *managed_ssid, const ch
             if (survey_interface[band] && read_iw(buffer, sizeof(buffer), survey_interface[band], "survey", deadline))
                 survey_stats(settings, row, buffer, band, radio->frequency);
         }
+        struct json_object *noise;
+        if (table && json_object_object_get_ex(row, "noise", &noise))
+            add_station_snr(table, band ? "na" : "ng", json_object_get_int(noise));
         if (experience[band].count) {
             int score = (int)(experience[band].sum / experience[band].count);
             json_object_object_add(row, "satisfaction", json_object_new_int(score));

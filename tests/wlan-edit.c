@@ -77,9 +77,24 @@ static void test_pilot_reconciliation(void)
 
 }
 
+static void test_tagged_profile_scope(void)
+{
+    const char *current = WLAN("1", "0", "Before") AUTH("1", "Before", "test-password")
+                          PSK("1") "switch.status=enabled\nswitch.vlan.3.id=99\n";
+    const char *rename = WLAN("1", "0", "After") AUTH("1", "After", "test-password")
+                         PSK("1") "switch.status=enabled\nswitch.vlan.3.id=99\n";
+    const char *rename_and_vlan = WLAN("1", "0", "After") AUTH("1", "After", "test-password")
+                                  PSK("1") "switch.status=enabled\nswitch.vlan.3.id=70\n";
+    struct uc_wlan_change changes[UC_MAX_WLANS];
+    assert(uc_wlan_plan_edits(current, rename, changes) == 1);
+    assert(!strcmp(changes[0].next.ssid, "After"));
+    assert(uc_wlan_plan_edits(current, rename_and_vlan, changes) == 0);
+}
+
 int main(void)
 {
     test_pilot_reconciliation();
+    test_tagged_profile_scope();
     const char *current = WLAN("1", "0", "Example") AUTH("1", "Example", "test-password") PSK("1")
                           WLAN("2", "1", "Example") AUTH("2", "Example", "test-password") PSK("2")
                           "bridge=br-lan\n";

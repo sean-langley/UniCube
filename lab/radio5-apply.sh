@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-[ "$#" -ge 5 ] && [ "$#" -le 8 ]
-action=$1 channel=$2 channel24=${6:-} rssi=${7:-} rssi24=${8:-}
+[ "$#" -ge 5 ] && [ "$#" -le 9 ]
+action=$1 channel=$2 channel24=${6:-} rssi=${7:-} rssi24=${8:-} port_profile=${9:-}
 for threshold in "$rssi" "$rssi24"; do
     case "$threshold" in ''|0|-[3-9][0-9]) ;; *) exit 2 ;; esac
     [ -z "$threshold" ] || [ "$threshold" -ge -94 ]
@@ -19,8 +19,22 @@ case "$4 $5" in 'auto 0') power=auto ;; 'custom 12') power=12 ;; *) exit 2 ;; es
 scope=/etc/unicube/wireless-cutover
 candidate=$scope/candidate/wireless
 attest=/usr/libexec/unicube-lab/attest-five-wlans.sh
+live_rssi() {
+    radio=$1
+    threshold=$2
+    [ -z "$threshold" ] && return 0
+    awk -v threshold="$threshold" '
+        /^bss=/ { exit }
+        /^interface=/ { interface=1 }
+        /^rssi_reject_assoc_rssi=/ {
+            seen++
+            if ($0 != "rssi_reject_assoc_rssi=" threshold) invalid=1
+        }
+        END { exit (!interface || invalid || seen > 1 || (!seen && threshold != "0")) }
+    ' "/var/run/hostapd-phy$radio.conf"
+}
 live5() {
-    [ -z "$rssi" ] || grep -Fxq "rssi_reject_assoc_rssi=$rssi" /var/run/hostapd-phy0.conf 2>/dev/null || return 1
+    live_rssi 0 "$rssi" || return 1
     iw dev | awk -v ch="$channel" -v width="$width" -v power="$power" '
         FILENAME==ARGV[1] { if ($1 ~ /^phy0-ap[0-9]+$/) expected[$1]=1; next }
         /Interface / { iface=$2 }
@@ -41,7 +55,7 @@ saved5() {
     { [ -z "$rssi" ] || [ "$(uci -q get wireless.radio0.rssi_reject_assoc_rssi || printf 0)" = "$rssi" ]; }
 }
 live24() {
-    [ -z "$rssi24" ] || grep -Fxq "rssi_reject_assoc_rssi=$rssi24" /var/run/hostapd-phy1.conf 2>/dev/null || return 1
+    live_rssi 1 "$rssi24" || return 1
     [ -z "$channel24" ] && return 0
     iw dev | awk -v ch="$channel24" '
         FILENAME==ARGV[1] { if ($1 ~ /^phy1-ap[0-9]+$/) expected[$1]=1; next }
@@ -70,11 +84,30 @@ case "$action" in
     apply) ;;
     *) exit 2 ;;
 esac
-exec 9>>/tmp/unicube-management.lock
-flock -x 9
+if [ "${UNICUBE_RADIO_LOCK_HELD:-0}" != 1 ]; then
+    exec 9>>/tmp/unicube-management.lock
+    flock -x 9
+fi
+snapshot=/etc/unicube/wlan-edit-config
+staged_snapshot=${UNICUBE_RADIO_SNAPSHOT:-}
+if [ -n "$staged_snapshot" ]; then
+    case "$staged_snapshot" in "$snapshot".??????) ;; *) exit 1 ;; esac
+    [ -f "$staged_snapshot" ] && [ ! -L "$staged_snapshot" ] &&
+        [ ! -L "$snapshot" ] && { [ ! -e "$snapshot" ] || [ -f "$snapshot" ]; }
+fi
+commit_snapshot() {
+    [ -z "$staged_snapshot" ] || mv -f "$staged_snapshot" "$snapshot"
+}
 [ -z "$(uci changes wireless)" ]
 "$attest" --attest-wlans
-if saved && live; then exit 0; fi
+if saved && live; then
+    if [ -n "$port_profile" ]; then
+        UNICUBE_PORT_LOCK_HELD=1 /usr/libexec/unicube-lab/port-profiles.sh apply "$port_profile"
+    else
+        commit_snapshot
+    fi
+    exit 0
+fi
 iw phy phy0 channels | awk -v ch="$channel" -v width="$width" '
     /MHz \[/ {
         row=$2
@@ -115,6 +148,23 @@ radio_ready() {
     ubus -t 2 call "hostapd.phy$1-ap0" get_status 2>/dev/null |
         jsonfilter -e '@.status' 2>/dev/null | grep -qx ENABLED
 }
+replay_radio_locks() {
+    ledger=/etc/unicube/client-locks
+    [ -e "$ledger" ] || return 0
+    [ -f "$ledger" ] && [ ! -L "$ledger" ] || return 1
+    while read -r iface action mac extra; do
+        [ -z "$extra" ] || return 1
+        case "$iface:$action" in
+            phy[01]-ap[0-9]:add|phy[01]-ap[0-9]:remove|uc-test1:add|uc-test1:remove) ;;
+            *) return 1 ;;
+        esac
+        case "$iface" in
+            "phy$1-ap"*)
+                UNICUBE_LOCK_HELD=1 /usr/libexec/unicube-lab/lock-ap-live.sh "$iface" "$action" "$mac" || return 1
+                ;;
+        esac
+    done <"$ledger"
+}
 pilot=/tmp/unicube-options-pilot/pilot/second.conf
 pilot_active=0
 if [ -L /sys/class/net/br-lan/brif/uc-test1 ]; then
@@ -137,18 +187,19 @@ rollback() {
     cp -p "$work/wireless" "$candidate" || return 1
     restored=0
     if [ "$changed5" = 1 ]; then
-        restart 0 && wait_live radio_ready 0 || restored=1
+        restart 0 && wait_live radio_ready 0 && wait_live replay_radio_locks 0 || restored=1
     fi
     if [ "$changed24" = 1 ]; then
-        restart 1 && wait_live radio_ready 1 || restored=1
+        restart 1 && wait_live radio_ready 1 && wait_live replay_radio_locks 1 || restored=1
     fi
     wait_live "$attest" --attest-wlans && restore_pilot && [ "$restored" = 0 ]
 }
 changed5=0
 changed24=0
 success=0
+persistence_failed=0
 trap 'if [ "$success" = 0 ]; then
-    printf "%s\n" "$request" >"$failure"
+    if [ "$persistence_failed" = 0 ]; then printf "%s\n" "$request" >"$failure"; fi
     rollback || logger -t unicube "5 GHz rollback failed"
 fi; rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -157,20 +208,30 @@ if ! { saved5 && live5; }; then
     uci set "wireless.radio0.htmode=VHT$width"
     if [ "$power" = auto ]; then uci -q delete wireless.radio0.txpower || :; else uci set "wireless.radio0.txpower=$power"; fi
     if [ -n "$rssi" ]; then
-        uci set "wireless.radio0.rssi_reject_assoc_rssi=$rssi"
+        if [ "$rssi" = 0 ]; then
+            uci -q delete wireless.radio0.rssi_reject_assoc_rssi || :
+        else
+            uci set "wireless.radio0.rssi_reject_assoc_rssi=$rssi"
+        fi
     fi
     changed5=1
     restart 0
     wait_live live5
     wait_live radio_ready 0
+    wait_live replay_radio_locks 0
 fi
 if ! { saved24 && live24; }; then
     if [ -n "$channel24" ]; then uci set "wireless.radio1.channel=$channel24"; fi
-    if [ -n "$rssi24" ]; then uci set "wireless.radio1.rssi_reject_assoc_rssi=$rssi24"; fi
+    if [ "$rssi24" = 0 ]; then
+        uci -q delete wireless.radio1.rssi_reject_assoc_rssi || :
+    elif [ -n "$rssi24" ]; then
+        uci set "wireless.radio1.rssi_reject_assoc_rssi=$rssi24"
+    fi
     changed24=1
     restart 1
     wait_live live24
     wait_live radio_ready 1
+    wait_live replay_radio_locks 1
     wait_live restore_pilot
 fi
 for n in $(seq 1 30); do
@@ -180,6 +241,16 @@ for n in $(seq 1 30); do
         mv -f "$candidate.radio5-next" "$candidate"
         saved && live && "$attest" --attest-wlans || exit 1
         rm -f "$failure"
+        if [ -n "$port_profile" ]; then
+            if ! UNICUBE_PORT_LOCK_HELD=1 /usr/libexec/unicube-lab/port-profiles.sh apply "$port_profile"; then
+                persistence_failed=1
+                exit 1
+            fi
+        elif ! commit_snapshot; then
+            # A persistence failure is retryable with the same radio settings.
+            persistence_failed=1
+            exit 1
+        fi
         success=1
         exit 0
     fi

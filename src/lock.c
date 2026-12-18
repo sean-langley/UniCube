@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "lock.h"
+#include "config-scope.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,7 +132,7 @@ static bool deny_row(const char *config, unsigned row, char device[24])
     return seen == 7 && *device;
 }
 
-static bool compare_config(const char *before, const char *after, struct uc_lock_delta *delta)
+static bool compare_config(const char *before, const char *after, struct uc_lock_delta *delta, bool creation)
 {
     const char *approved = before;
     struct entry *entries = calloc(2 * MAX_ENTRIES, sizeof(*entries));
@@ -142,16 +143,30 @@ static bool compare_config(const char *before, const char *after, struct uc_lock
     bool ok = false;
     if (delta)
         *delta = (struct uc_lock_delta){0};
-    for (;;) {
-        const char *a, *b;
-        size_t alen, blen;
-        if (!next_line(&before, old, &nold, &a, &alen) ||
-            !next_line(&after, new, &nnew, &b, &blen) ||
-            alen != blen || memcmp(a, b, alen) || (*a == 0) != (*b == 0))
-            goto done;
-        if (!*a)
-            break;
+    char *scope[2] = {malloc(strlen(before) + 2), malloc(strlen(after) + 2)};
+    const char *cursor[2] = {before, after};
+    struct entry *table[2] = {old, new};
+    size_t *total[2] = {&nold, &nnew};
+    if (!scope[0] || !scope[1])
+        goto done;
+    for (unsigned side = 0; side < 2; side++) {
+        char *out = scope[side];
+        const char *line;
+        size_t length;
+        do {
+            if (!next_line(&cursor[side], table[side], total[side], &line, &length))
+                goto done;
+            if (length) {
+                memcpy(out, line, length);
+                out += length;
+                *out++ = '\n';
+            }
+        } while (*line);
+        *out = 0;
     }
+    if (!(creation ? uc_config_scope_creation(scope[0], scope[1]) :
+                     uc_config_scope(scope[0], scope[1], NULL, 0, NULL)))
+        goto done;
     if (!canonicalize(old, nold) || !canonicalize(new, nnew))
         goto done;
     for (size_t i = 0, j = 0; i < nold || j < nnew;) {
@@ -184,6 +199,8 @@ static bool compare_config(const char *before, const char *after, struct uc_lock
                 goto done;
     ok = true;
 done:
+    free(scope[0]);
+    free(scope[1]);
     free(entries);
     return ok;
 }
@@ -191,12 +208,12 @@ done:
 
 bool uc_lock_delta(const char *before, const char *after, struct uc_lock_delta *delta)
 {
-    return compare_config(before, after, delta);
+    return compare_config(before, after, delta, false);
 }
 
 bool uc_lock_same_scope(const char *before, const char *after)
 {
-    return compare_config(before, after, NULL);
+    return compare_config(before, after, NULL, false);
 }
 
 bool uc_lock_creation_row(const char *config, const char *device, unsigned *row,
@@ -238,4 +255,20 @@ bool uc_lock_creation_row(const char *config, const char *device, unsigned *row,
     }
     free(entries);
     return ok;
+}
+
+bool uc_lock_creation_delta(const char *before, const char *after, struct uc_lock_delta *delta)
+{
+    return compare_config(before, after, delta, true);
+}
+
+bool uc_lock_creation_compare(const char *before, const char *after, bool live_acls)
+{
+    struct uc_lock_delta delta;
+    return compare_config(before, after, &delta, true) && (live_acls || !delta.count);
+}
+
+bool uc_lock_creation_equivalent(const char *before, const char *after)
+{
+    return uc_lock_creation_compare(before, after, false);
 }

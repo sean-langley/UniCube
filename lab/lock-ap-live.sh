@@ -1,20 +1,27 @@
 #!/bin/sh
 # Apply one verified client ACL change on one BSS without reloading Wi-Fi.
 set -eu
-[ "$#" = 3 ]
+[ "$#" = 2 ] || [ "$#" = 3 ]
 iface=$1
 action=$2
-mac=$3
+mac=${3:-}
 case "$iface" in
     phy[01]-ap[0-9]|uc-test1) ;;
     *) exit 2 ;;
 esac
-printf '%s\n' "$mac" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
-[ "$mac" != 00:00:00:00:00:00 ]
+case "$action" in
+    list|file-list) [ "$#" = 2 ] ;;
+    *)
+        [ "$#" = 3 ]
+        printf '%s\n' "$mac" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
+        [ "$mac" != 00:00:00:00:00:00 ]
+        ;;
+esac
 case "$action" in
     add) command=ADD_MAC; undo=DEL_MAC ;;
     remove) command=DEL_MAC; undo=ADD_MAC ;;
-    status|file-status) ;;
+    file-add|file-remove) file_only=1; action=${action#file-} ;;
+    status|file-status|list|file-list) ;;
     *) exit 2 ;;
 esac
 [ -S "/var/run/hostapd/$iface" ]
@@ -41,6 +48,13 @@ case "$before" in FAIL*|UNKNOWN*) exit 1 ;; esac
 case "$action" in
     status) if contains "$before"; then echo add; else echo remove; fi; exit ;;
     file-status) if contains "$(cat "$file")"; then echo add; else echo remove; fi; exit ;;
+    list|file-list)
+        if [ "$action" = list ]; then
+            printf '%s\n' "$before"
+        else
+            cat "$file"
+        fi | awk 'NF {print tolower($1)}'
+        exit ;;
 esac
 umask 077
 next=$(mktemp "$file.XXXXXX")
@@ -56,6 +70,7 @@ chmod 0640 "$next"
 
 changed=0
 if ! desired "$before"; then
+    [ "${file_only:-0}" = 0 ] || exit 1
     changed=1
     if [ "$(acl "$command" "$mac")" != OK ]; then
         acl "$undo" "$mac" >/dev/null || true

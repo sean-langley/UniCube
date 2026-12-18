@@ -104,6 +104,13 @@ struct uc_wlan_remove {
     char section[32], ssid[33];
     bool five_ghz;
 };
+/* Set live_survivor_acls only after verifying every incoming BSS deny list. */
+size_t uc_wlan_plan_remove_checked(const char *current, const char *incoming,
+                                   struct uc_wlan_remove plans[UC_MAX_WLANS],
+                                   bool live_survivor_acls);
+size_t uc_wlan_plan_remove_with_locks(const char *current, const char *incoming,
+                                     struct uc_wlan_remove plans[UC_MAX_WLANS],
+                                     struct uc_lock_delta *locks);
 size_t uc_wlan_plan_remove(const char *current, const char *incoming,
                            struct uc_wlan_remove plans[UC_MAX_WLANS]);
 

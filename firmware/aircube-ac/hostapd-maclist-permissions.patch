@@ -1,12 +1,55 @@
 --- a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
 +++ b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
-@@ -297,7 +297,9 @@
+@@ -269 +269,33 @@
++// Reapply the saved client lock overrides whenever OpenWrt generates a deny file.
++function unicube_deny_list(ifname, contents, ledger) {
++	if (!match(ifname, /^phy[01]-ap[0-9]$/) || !ledger)
++		return contents;
++
++	let overrides = {};
++	for (let line in split(trim(ledger), '\n')) {
++		let row = match(line, /^(phy[01]-ap[0-9]|uc-test1) (add|remove) ([0-9a-f][02468ace](:[0-9a-f]{2}){5})$/);
++		if (!row || row[3] == '00:00:00:00:00:00')
++			return contents;
++		if (row[1] == ifname)
++			overrides[row[3]] = row[2];
++	}
++	if (!length(keys(overrides)))
++		return contents;
++
++	let entries = [];
++	for (let line in split(contents, '\n')) {
++		let row = match(trim(line), /^([0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5})([ \t]|$)/);
++		let mac = row ? lc(row[1]) : null;
++		if (mac && overrides[mac] == 'remove')
++			continue;
++		if (mac && overrides[mac] == 'add')
++			delete overrides[mac];
++		push(entries, line);
++	}
++	for (let mac, action in overrides)
++		if (action == 'add')
++			push(entries, mac);
++	return join('\n', entries);
++}
++
+ function iface_macfilter(config) {
+@@ -294,10 +326,14 @@
+-	if (config.maclist)
+-		file.write(join('\n', config.maclist));
+-
++	let contents = config.maclist ? join('\n', config.maclist) : '';
  	let macfile = fs.readfile(config.macfile);
  	if (macfile)
- 		file.write(macfile);
+-		file.write(macfile);
++		contents = contents ? contents + '\n' + macfile : macfile;
++	if (config.macfilter == 'deny')
++		contents = unicube_deny_list(config.ifname, contents,
++			fs.readfile('/etc/unicube/client-locks'));
++	file.write(contents);
  	file.close();
 +	fs.chown(path, 0, 101);
 +	fs.chmod(path, 0640);
  }
- 
+
  function iface_vlan(interface, config, vlans) {

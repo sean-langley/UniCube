@@ -149,6 +149,25 @@ int main(void)
            "wireless.2.minrate_cck_rates.status=false\n"
            "wireless.2.minrate_cck_rates.status=true\n", plans));
     struct uc_wlan_remove removed[UC_MAX_WLANS];
+    /* UniFi may renumber surviving lock records when pausing a WLAN. */
+    const char *renumbered = BASE ACL_HEADER ACL_ENTRY(27, "02:00:00:00:00:01")
+        ACL_ENTRY(31, "02:00:00:00:00:02");
+    assert(uc_wlan_plan_remove(reordered, renumbered, removed) == 2);
+    assert(!uc_wlan_plan_remove(changed, renumbered, removed));
+    struct uc_lock_delta removal_locks;
+    assert(uc_wlan_plan_remove_with_locks(changed, renumbered, removed, &removal_locks) == 2);
+    assert(removal_locks.count == 2);
+    assert(removal_locks.changes[0].add);
+    assert(!strcmp(removal_locks.changes[0].mac, "02:00:00:00:00:01"));
+    assert(!removal_locks.changes[1].add);
+    assert(!strcmp(removal_locks.changes[1].mac, "02:00:00:00:00:03"));
+    assert(!uc_wlan_plan_remove_with_locks(changed,
+           BASE ACL_HEADER ACL_ENTRY(27, "02:00:00:00:00:01")
+           "unrelated.setting=changed\n", removed, &removal_locks));
+    assert(uc_wlan_plan_remove_checked(changed, renumbered, removed, true) == 2);
+    assert(!uc_wlan_plan_remove_checked(changed,
+           BASE ACL_HEADER ACL_ENTRY(27, "02:00:00:00:00:01")
+           "unrelated.setting=changed\n", removed, true));
     assert(uc_wlan_plan_remove(BASE DUAL, BASE, removed) == 2);
     assert(uc_wlan_plan_create(BASE, BASE DUAL
            "wireless.2.no2ghz_oui=enabled\n", plans) == 2);

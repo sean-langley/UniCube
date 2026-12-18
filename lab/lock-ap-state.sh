@@ -16,11 +16,22 @@ valid() {
         printf '%s\n' "$3" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$'
 }
 
+if [ "${UNICUBE_MANAGEMENT_LOCK_HELD:-0}" != 1 ]; then
+    exec 9>>/tmp/unicube-management.lock
+    flock -x 9
+fi
+export UNICUBE_LOCK_HELD=1
 exec 8>>/tmp/unicube-client-locks.lock
 flock -x 8
 case "${1:-}" in
     replay)
         [ "$#" = 1 ]
+        # Check under the shared management lock so startup cannot race
+        # with a trial publishing its rollback journal.
+        trial=/tmp/unicube-management
+        if [ -f "$trial/token" ] && [ ! -e "$trial/confirmed" ] && [ ! -e "$trial/rolled-back" ]; then
+            exit 0
+        fi
         [ -e "$state" ] || exit 0
         [ -f "$state" ] && [ ! -L "$state" ]
         # Validate the entire ledger before applying any entry.
@@ -46,15 +57,12 @@ case "${1:-}" in
             shift 3
         done >"$work/plan"
         awk 'seen[$1 FS $3]++ {exit 1}' "$work/plan"
-        exec 9>>/tmp/unicube-management.lock
-        flock -x 9
         if [ -f "$state" ]; then
             awk 'NR==FNR {replace[$1 FS $3]=1; next} !($1 FS $3 in replace)' \
                 "$work/plan" "$state" >"$work/next"
         fi
         cat "$work/plan" >>"$work/next"
 
-        export UNICUBE_LOCK_HELD=1
         while read -r iface action mac; do
             current=$("$helper" "$iface" status "$mac")
             generated=$("$helper" "$iface" file-status "$mac")

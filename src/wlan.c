@@ -1726,9 +1726,10 @@ static bool filter_new_wlan(const char *incoming, const char *input, char *filte
     return valid;
 }
 
-size_t uc_wlan_plan_create_checked(const char *current, const char *incoming,
-                                  struct uc_wlan_create plans[UC_MAX_WLANS],
-                                  uc_wlan_rate_check check_rates)
+static size_t plan_wlan_creation(const char *current, const char *incoming,
+                                 struct uc_wlan_create plans[UC_MAX_WLANS],
+                                 uc_wlan_rate_check check_rates, bool live_survivor_acls,
+                                 struct uc_lock_delta *survivor_delta)
 {
     struct uc_wlan_binding old[UC_MAX_WLANS], next[UC_MAX_WLANS];
     size_t a = uc_wlan_bindings(current, old), b = uc_wlan_bindings(incoming, next);
@@ -1910,9 +1911,8 @@ size_t uc_wlan_plan_create_checked(const char *current, const char *incoming,
         remaining = NULL;
         filtered = separate;
     }
-    if (!uc_lock_same_scope(current, current) ||
-        !uc_lock_same_scope(filtered, filtered) ||
-        !uc_config_scope_creation(current, filtered))
+    if (!(survivor_delta ? uc_lock_creation_delta(current, filtered, survivor_delta) :
+          uc_lock_creation_compare(current, filtered, live_survivor_acls)))
         count = 0;
     free(remaining);
     free(separate);
@@ -1921,6 +1921,13 @@ rejected:
     free(remaining);
     free(separate);
     return 0;
+}
+
+size_t uc_wlan_plan_create_checked(const char *current, const char *incoming,
+                                  struct uc_wlan_create plans[UC_MAX_WLANS],
+                                  uc_wlan_rate_check check_rates)
+{
+    return plan_wlan_creation(current, incoming, plans, check_rates, false, NULL);
 }
 
 size_t uc_wlan_plan_create(const char *current, const char *incoming,
@@ -1932,13 +1939,14 @@ size_t uc_wlan_plan_create(const char *current, const char *incoming,
 /* Reverse the creation comparison so that only the disappearing WLANs
  * and their generated dependencies may differ. The apply helper must
  * independently prove ownership of each resulting UCI section. */
-size_t uc_wlan_plan_remove(const char *current, const char *incoming,
-                           struct uc_wlan_remove plans[UC_MAX_WLANS])
+static size_t plan_wlan_removal(const char *current, const char *incoming,
+                                   struct uc_wlan_remove plans[UC_MAX_WLANS],
+                                   bool live_survivor_acls, struct uc_lock_delta *survivor_delta)
 {
     struct uc_wlan_create *removed = calloc(UC_MAX_WLANS, sizeof(*removed));
     if (!removed)
         return 0;
-    size_t count = uc_wlan_plan_create(incoming, current, removed);
+    size_t count = plan_wlan_creation(incoming, current, removed, NULL, live_survivor_acls, survivor_delta);
     for (size_t i = 0; i < count; i++) {
         memcpy(plans[i].section, removed[i].section, sizeof(plans[i].section));
         memcpy(plans[i].ssid, removed[i].edit.ssid, sizeof(plans[i].ssid));
@@ -1946,4 +1954,35 @@ size_t uc_wlan_plan_remove(const char *current, const char *incoming,
     }
     free(removed);
     return count;
+}
+
+
+size_t uc_wlan_plan_remove_checked(const char *current, const char *incoming,
+                                   struct uc_wlan_remove plans[UC_MAX_WLANS],
+                                   bool live_survivor_acls)
+{
+    return plan_wlan_removal(current, incoming, plans, live_survivor_acls, NULL);
+}
+
+size_t uc_wlan_plan_remove_with_locks(const char *current, const char *incoming,
+                                     struct uc_wlan_remove plans[UC_MAX_WLANS],
+                                     struct uc_lock_delta *locks)
+{
+    size_t count = plan_wlan_removal(current, incoming, plans, false, locks);
+    /* The structural proof compares the surviving inventory to the original
+     * inventory. Reverse the resulting ACL changes to apply the removal. */
+    if (count) {
+        unsigned added = locks->added;
+        locks->added = locks->removed;
+        locks->removed = added;
+        for (size_t i = 0; i < locks->count; i++)
+            locks->changes[i].add = !locks->changes[i].add;
+    }
+    return count;
+}
+
+size_t uc_wlan_plan_remove(const char *current, const char *incoming,
+                           struct uc_wlan_remove plans[UC_MAX_WLANS])
+{
+    return uc_wlan_plan_remove_checked(current, incoming, plans, false);
 }
