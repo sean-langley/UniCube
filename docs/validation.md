@@ -1,5 +1,7 @@
 # Validation on December 7, 2026
 
+IP addresses shown below are documentation examples.
+
 ## Delivered package
 
 - OpenWrt 25.12.6 ath79/generic release tree, GCC 14.3.0, big-endian MIPS32r2, 24Kc, o32, soft float, musl. The program is a stripped position-independent ELF.
@@ -29,7 +31,7 @@ At state 5 the 10.4.57 controller kept pushing `system_cfg`. UniCube skipped app
 
 ## Recovered base-light implementation
 
-Source: [Inspect airCube SSH settings](codex://threads/01a24e66-8016-7f03-a60a-450e2c9d10a5) and the original OpenWrt build tree on the Ubuntu builder. The prior hardware test sent brightness zero at the stock timing and the user confirmed the light went dark. A prior test of the initial untimed sysfs driver had not visibly changed the LED. Full brightness and the timer behavior on the corrected firmware remain physical test items.
+Source: earlier hardware notes and the original OpenWrt build tree on the Ubuntu builder. The prior hardware test sent brightness zero at the stock timing and the user confirmed the light went dark. A prior test of the initial untimed sysfs driver had not visibly changed the LED. Full brightness and the timer behavior on the corrected firmware remain physical test items.
 
 The recovered board patch uses GPIO 14 for active-low chip select, GPIO 15 for MOSI, and GPIO 11 for clock. It sets 100 kHz SPI and 50 µs setup and hold. The recovered kernel patch adds a 5 µs half-period for `ubnt,acb-spi-led`. The compiled LED firmware was independently inspected offline. Its embedded device tree carries the SPI values, its kernel includes the SPI GPIO and SPI-byte LED drivers and the LED timer trigger, and its manifest retains Dropbear, swconfig, ath9k, ath10k-ct-smallbuffers and QCA988x CT firmware. The existing LED candidate is distinct from the eventual stripped AP-only UniCube firmware. No image was flashed in this work.
 
@@ -143,8 +145,8 @@ counters and radio channel as well as system CPU, memory and uptime
 while Connected. The physical production agent remained running on r2.
 
 On r12, VLAN 99 switch membership on Port 2 survived the full firmware
-flash and reboot. On r48, a Raspberry Pi at 192.168.1.124 exchanged traffic
-with Bedroom AP over tagged VLAN 99 on Port 2 (three ICMP round trips, zero
+flash and reboot. On r48, a Raspberry Pi at 192.0.2.124 exchanged traffic
+with the test AP over tagged VLAN 99 on Port 2 (three ICMP round trips, zero
 loss). The temporary switch membership and VLAN interfaces were removed
 afterward. Untagged VLAN 1 remained available for SSH, the GbE uplink stayed
 up, and the production WLAN check passed after restoration. This test
@@ -158,7 +160,7 @@ configuration it must also match the requested address. The existing
 90-second watchdog retains the last working configuration until confirmation.
 The r14 release notes describe the separately tested SSH confirmation path.
 
-### Bedroom AP 5 GHz rollback and WLAN audit
+### the test AP 5 GHz rollback and WLAN audit
 
 On the AirCube AC with the field-level candidate running from RAM, a temporary
 copy of the 5 GHz apply helper deliberately exited at its first successful

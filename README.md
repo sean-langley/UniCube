@@ -19,7 +19,7 @@ Use OpenWrt sysupgrade for future UniCube upgrades. UniFi can display an AC In-W
 
 | Feature | Status | Scope and caveats |
 | --- | --- | --- |
-| UniFi adoption, enrollment, device name, reboot | Verified | Existing enrollment and rename persistence verified on Bedroom AP. Controller-requested reboot tested. |
+| UniFi adoption, enrollment, device name, reboot | Verified | Existing enrollment and rename persistence verified on the test AP. Controller-requested reboot tested. |
 | Management DHCP and static IPv4 | Verified | Earlier UniFi switching and rollback tests passed. DHCP is the intended default for new deployments. Existing static settings are preserved on upgrade. |
 | LED and Locate | Verified | Solid white, Locate blink, and controller LED off tested on hardware. |
 | Port Manager, uplink and wired clients | Verified | Negotiated speeds, read-only GbE uplink, parent switch/port and downstream clients verified on the mapped ports. |
@@ -36,9 +36,9 @@ Use OpenWrt sysupgrade for future UniCube upgrades. UniFi can display an AC In-W
 | Minimum data and beacon rates | Partial | Shared radio rate policy. The 2.4 GHz 12 Mbps preset was observed over the air in earlier testing. Independent, conflicting per-SSID rates are outside supported provisioning. |
 | 802.11k/v and band steering | Partial | Controller toggles and a local 2.4-to-5 GHz transition passed separately. A controller-managed client transition and persistence have limited coverage. |
 | Client isolation | Partial | Same-BSS 2.4 GHz and cross-band traffic blocking passed. Two-client same-BSS traffic on 5 GHz remains unverified. |
-| Lock to AP | Multi-client batch and reboot verified | The patched agent applied one controller push with 21 lock removals for three clients. Bedroom AP booted the full v0.3.2 image with identical saved lock files, and all 33 saved actions matched live hostapd and its generated deny lists. Combined lock and unrelated WLAN edits have limited coverage. |
-| SSID removal with client locks | Verified on Bedroom AP | One UniFi push removed both the legacy Options Pilot and a managed 5 GHz SSID. The full v0.3.4 image returned Online after reboot with all five production radio interfaces, live client locks, and both deleted SSIDs still gone. Removals that would renumber surviving OpenWrt interfaces are still guarded. |
-| UniFi SSH public keys | Verified with replay | Enabled by default. On Bedroom AP running v0.3.1, authenticated replay with an isolated key file verified default add and removal, the local opt-out, and re-enabling after removing the opt-out marker. Live controller delivery remains unverified. |
+| Lock to AP | Multi-client batch and reboot verified | The patched agent applied one controller push with 21 lock removals for three clients. The test AP booted the full v0.3.2 image with identical saved lock files, and all 33 saved actions matched live hostapd and its generated deny lists. Combined lock and unrelated WLAN edits have limited coverage. |
+| SSID removal with client locks | Verified on the test AP | One UniFi push removed both the legacy the options test WLAN and a managed 5 GHz SSID. The full v0.3.4 image returned Online after reboot with all five production radio interfaces, live client locks, and both deleted SSIDs still gone. Removals that would renumber surviving OpenWrt interfaces are still guarded. |
+| UniFi SSH public keys | Verified with replay | Enabled by default. On the test AP running v0.3.1, authenticated replay with an isolated key file verified default add and removal, the local opt-out, and re-enabling after removing the opt-out marker. Live controller delivery remains unverified. |
 | UniFi firmware installation | Unsupported | UniCube can record the offered compatibility version. Firmware installation uses OpenWrt sysupgrade. |
 | Custom UniFi product model and icon | Unsupported | The controller uses the AC In-Wall model name and icon. |
 | airCube ISP | Unverified, separate target | This release image is for airCube AC. An ISP test would need a suitable build, serial console and recovery image. |
