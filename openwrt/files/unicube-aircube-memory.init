@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+
+# Apply after OpenWrt sysctl defaults and before netifd starts.
+START=12
+
+start() {
+    [ "$(cat /tmp/sysinfo/board_name)" = ubnt,aircube-ac ] || return 0
+    # On 64 MiB airCube AC units the fragmentation boost can lift the
+    # 8 MiB emergency reserve above the free pages during radio recovery.
+    # Retain the base reserve for the wireless drivers and network stack.
+    sysctl -qw vm.watermark_boost_factor=0
+}

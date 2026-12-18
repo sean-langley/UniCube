@@ -2901,9 +2901,14 @@ int main(int argc, char **argv)
     signal(SIGTERM, stop);
     signal(SIGPIPE, SIG_IGN);
 
+    bool aircube = uc_aircube_ac();
+    /* Recover an interrupted commit before sending inform or replaying WLAN work. */
+    if (aircube && attest && management_trial_pending() &&
+        !access("/tmp/unicube-management/confirming", F_OK))
+        (void)scoped_helper("/usr/libexec/unicube-lab/management-rollback.sh", "recover", NULL);
+
     int led_mode = -1, result = 0, previous_status = 0;
     bool sending_ack = false;
-    bool aircube = uc_aircube_ac();
     while (!stopping) {
         if (aircube && attest && management_trial_pending() &&
             !access("/tmp/unicube-management/acl-recovery", F_OK))

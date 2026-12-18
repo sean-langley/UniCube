@@ -25,6 +25,11 @@ sleep() {
         fi
         return 0
     fi
+    if [ "$CASE:$1" = dhcp-lock-port-startup-recovery:1 ]; then
+        rm "$LAB/hostapd-starting"
+        touch "$LAB/waited-for-wlan"
+        return 0
+    fi
     if [ "$CASE:$1" = dhcp-lock-reload-failed-marker:1 ]; then
         rm "$LAB/hostapd-starting"
         return 0
@@ -102,6 +107,9 @@ ubus() {
             else
                 touch "$LAB/trial-reloaded"
             fi
+            ;;
+        dhcp-lock-port-startup-recovery)
+            if [ -e "$LAB/trial/confirming" ]; then touch "$LAB/hostapd-starting"; fi
             ;;
         dhcp-lock-reload-failed-marker)
             if [ -e "$LAB/trial/confirming" ]; then
@@ -196,6 +204,7 @@ port_mock() {
     case "$1" in
     health) [ "$(cat "$LAB/port-profile")" = "$2" ] ;;
     apply)
+        [ ! -e "$LAB/hostapd-starting" ] || return 1
         printf '%s' "$2" >"$LAB/port-profile"
         printf '%s\n' "$2" >>"$LAB/port-attempts"
         if [ -n "${UC_TEST_NETNS:-}" ] && [ "$CASE:$2" = 'dhcp-lost-gateway:-:99' ]; then
@@ -206,6 +215,7 @@ port_mock() {
     esac
 }
 attest_mock() {
+    [ "$CASE" != dhcp-lock-port-startup-recovery ] || [ ! -e "$LAB/hostapd-starting" ] || return 1
     [ "$CASE" != failed-check ] || [ "$(cat "$LAB/network")" = old ]
 }
 lock_mock() {
@@ -421,9 +431,10 @@ def check(case):
                                                           *snapshot_cases, *port_cases) else ""
                 ),
                 UNICUBE_MANAGEMENT_LOCKS=lock_plan if lock_case else "",
-                UNICUBE_MANAGEMENT_EXPECTED_PORTS="-:-" if lock_case else "",
+                UNICUBE_MANAGEMENT_EXPECTED_PORTS="-:99" if case == "dhcp-lock-port-startup-recovery" else "-:-" if lock_case else "",
                 UNICUBE_MANAGEMENT_PORTS=(
-                    "-:99" if case in (*port_cases, "same-port-retry", "watchdog-dhcp-no-lease") else
+                    "-:99" if case in (*port_cases, "same-port-retry", "watchdog-dhcp-no-lease",
+                                           "dhcp-lock-port-startup-recovery") else
                     "-:5" if case in ("different-port-retry", "superseding-ports") else ""
                 ),
                 UNICUBE_MANAGEMENT_CHANNEL=(
@@ -459,8 +470,11 @@ def check(case):
             assert staged.returncode == 0
             if lock_case:
                 assert not (root / "stale-requested-entry").exists()
-                assert not (trial / "ports").exists()
-                assert (trial / "expected-ports").read_text() == "-:-\n"
+                if case == "dhcp-lock-port-startup-recovery":
+                    assert (trial / "ports").read_text() == "-:99\n"
+                else:
+                    assert not (trial / "ports").exists()
+                    assert (trial / "expected-ports").read_text() == "-:-\n"
                 assert (trial / "locks").read_text() == lock_plan
                 assert (trial / "prior-locks").read_text() == prior_locks
                 if first_lock:
@@ -515,6 +529,27 @@ def check(case):
             (root / "regenerated-lock").write_text(
                 "02:00:00:00:00:04\n" + ("02:00:00:00:00:03\n" if unrelated_generated else "")
             )
+        if case == "dhcp-lock-port-startup-recovery":
+            (trial / "confirming").touch()
+            (trial / "ports-attempted").touch()
+            (trial / "locks-attempted").touch()
+            (root / "network").write_text("new")
+            (root / "protected").write_text("new-hash\n")
+            (root / "port-profile").write_text("-:99")
+            (root / "live-lock").write_text(requested_lock)
+            (root / "lock-ledger").write_text(lock_plan)
+            result = subprocess.run(["sh", "-s", "--", "recover"], input=source,
+                                    text=True, env=result_env)
+            assert result.returncode == 0
+            assert (root / "waited-for-wlan").exists()
+            assert (trial / "rolled-back").exists()
+            assert not (trial / "confirmed").exists()
+            assert (root / "network").read_text() == "old"
+            assert (root / "port-profile").read_text() == "-:-"
+            assert (root / "live-lock").read_text() == initial_lock
+            assert (root / "lock-ledger").read_text() == prior_ledger
+            assert snapshot.read_text() == "old snapshot"
+            return
         if case == "dhcp-lock-interrupted-confirmation":
             (trial / "confirming").touch()
             (trial / "locks-attempted").touch()
@@ -740,7 +775,7 @@ if __name__ == "__main__":
                      "dhcp-lock-first-success", "dhcp-lock-first-failed-marker",
                      "dhcp-lock-mismatched-plan",
                      "dhcp-lock-reordered-success",
-                     "dhcp-lock-interrupted-confirmation",
+                     "dhcp-lock-interrupted-confirmation", "dhcp-lock-port-startup-recovery",
                      "dhcp-lock-drift",
                      "dhcp-lock-unrelated-drift",
                      "dhcp-lock-regenerated-success", "dhcp-lock-regenerated-unrelated",

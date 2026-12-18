@@ -170,7 +170,16 @@ restore_trial() {
         cp -p "$state/protected" "$protected" || restored=0
     reload_network || restored=0
     if [ -f "$state/ports-attempted" ]; then
-        port_profile apply "$(cat "$state/prior-ports")" || restored=0
+        # The port helper attests the live BSSs. Let netifd finish the
+        # network reload before starting the switch transaction.
+        local remaining=30
+        while ! "$helper" --attest-wlans; do
+            [ "$remaining" -gt 0 ] || break
+            remaining=$((remaining - 1))
+            sleep 1
+        done
+        [ "$remaining" -gt 0 ] &&
+            port_profile apply "$(cat "$state/prior-ports")" || restored=0
     fi
     if [ -f "$state/snapshot-restore" ]; then
         cp -p "$state/snapshot" "$snapshot.restore" &&
@@ -488,10 +497,16 @@ confirm)
     ;;
 recover)
     [ "$#" = 1 ]
-    flock -x 9
-    if [ -f "$state/token" ] && [ -f "$state/acl-recovery" ] &&
-       [ ! -f "$state/confirmed" ] && [ ! -f "$state/rolled-back" ]; then
-        finish_acl_recovery
+    # Another helper or the watchdog may already be restoring the journal.
+    flock -xn 9 || exit 0
+    if [ -f "$state/token" ] && [ ! -f "$state/confirmed" ] &&
+       [ ! -f "$state/rolled-back" ]; then
+        if [ -f "$state/acl-recovery" ]; then
+            finish_acl_recovery
+        elif [ -f "$state/confirming" ]; then
+            logger -t unicube "Recovering interrupted management trial $(cat "$state/version")"
+            restore_trial
+        fi
     fi
     ;;
 status)

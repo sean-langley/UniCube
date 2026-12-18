@@ -1,4 +1,4 @@
-# UniCube v0.3.33
+# UniCube v0.3.34
 
 UniCube brings UniFi management to the Ubiquiti airCube AC running OpenWrt. It uses a small native C agent and presents the device to UniFi Network as an **AC In-Wall (UAP-AC-IW)**. That model gives the closest match to the usable Ethernet layout and lets the airCube sit alongside genuine UniFi APs in the same site.
 
@@ -20,7 +20,7 @@ Use OpenWrt sysupgrade for future UniCube upgrades. UniFi can display an AC In-W
 | Feature | Status | Scope and caveats |
 | --- | --- | --- |
 | UniFi adoption, enrollment, device name, reboot | Verified | Existing enrollment and rename persistence verified on Bedroom AP. Controller-requested reboot tested. |
-| Management DHCP and static IPv4 | Verified | UniFi switching and rollback passed. Existing static settings were preserved during the v0.3.33 upgrade. DHCP is the intended default for new deployments. |
+| Management DHCP and static IPv4 | Verified | UniFi switching and rollback passed. Existing static settings were preserved during the v0.3.34 upgrade. DHCP is the intended default for new deployments. |
 | LED and Locate | Verified | Solid white, Locate blink, and controller LED off tested on hardware. |
 | Port Manager, uplink and wired clients | Verified | Negotiated speeds, read-only GbE uplink, parent switch/port and downstream clients verified on the mapped ports. |
 | One or several tagged VLANs | Verified on LAN 2, partial on LAN 1 | Controller-driven VLANs 2 and 5 passed tagged Pi traffic on LAN 2 in the r71 trial. LAN 1 showed expected tagged switch membership and retained untagged speaker traffic. Tagged LAN 1 forwarding needs a VLAN-capable client. Local two-port apply, forced rollback, removal and boot replay passed. |
@@ -38,6 +38,7 @@ Use OpenWrt sysupgrade for future UniCube upgrades. UniFi can display an AC In-W
 | Client isolation | Partial | Same-BSS 2.4 GHz and cross-band traffic blocking passed. A phone and Pi on the same 5 GHz BSSID were isolated before and after reboot. Peer traffic returned when isolation was disabled in UniFi. |
 | Multicast to Unicast and client locks | Combined push, rollback and reboot verified | Bedroom AP applied the multicast setting with five ACL changes. The IoT WLAN kept client isolation disabled, matching the Office In-Wall AC. A forced failure restored the previous multicast setting and ACLs. After flashing v0.3.8, multicast and client locks persisted through reboot. |
 | DHCP and Lock to AP in one push | Live agent restart verified on v0.3.33 | After obtaining the DHCP lease, Bedroom AP resumed the pending transaction across an agent restart. UniFi acknowledged the exact original push after the client lock and switch profile passed verification. The reverse push restored static IPv4 and removed the test lock. |
+| Interrupted DHCP, tagged VLAN and Lock to AP transaction | First-attempt rollback verified on v0.3.34 | A pre-commit agent restart restored static IPv4, the default LAN 2 profile, and the original client locks. UniFi received no acknowledgment for the interrupted version and the kernel logged no OOM kill. |
 | Lock to AP | Multi-client batch and reboot verified | The patched agent applied one controller push with 21 lock removals for three clients. Bedroom AP booted the full v0.3.2 image with identical saved lock files, and all 33 saved actions matched live hostapd and its generated deny lists. Combined lock and unrelated WLAN edits have limited coverage. |
 | SSID removal with client locks | Verified on Bedroom AP | One UniFi push removed both the legacy Options Pilot and a managed 5 GHz SSID. The full v0.3.4 image returned Online after reboot with all five production radio interfaces, live client locks, and both deleted SSIDs still gone. Removals that would renumber surviving OpenWrt interfaces are still guarded. |
 | UniFi SSH public keys | Verified with replay | Enabled by default. On Bedroom AP running v0.3.1, authenticated replay with an isolated key file verified default add and removal, the local opt-out, and re-enabling after removing the opt-out marker. Live controller delivery remains unverified. |
