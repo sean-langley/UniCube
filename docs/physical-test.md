@@ -1,6 +1,8 @@
 # UniCube physical AirCube test
 
-December 7, 2026. AirCube AC at `192.168.1.240`, OpenWrt 25.12.6, kernel 6.12.112. Ran the shipped standalone ELF from a temporary directory, using an isolated inform peer on the Ubuntu builder. Both radios and all five BSS remained configured and visible at the same channels before and after. A separate SSH session succeeded during the run. The kernel OOM event count was unchanged.
+IP addresses shown below are documentation examples.
+
+December 7, 2026. AirCube AC at `192.0.2.240`, OpenWrt 25.12.6, kernel 6.12.112. Ran the shipped standalone ELF from a temporary directory, using an isolated inform peer on the Ubuntu builder. Both radios and all five BSS remained configured and visible at the same channels before and after. A separate SSH session succeeded during the run. The kernel OOM event count was unchanged.
 
 ## Inform and recovery
 
