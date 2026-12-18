@@ -1,5 +1,7 @@
 # Safe provisioning sequence
 
+IP addresses shown below are documentation examples.
+
 The prototype accepts telemetry polling, key enrollment and authenticated LED commands. It reports receipt of a full `system_cfg` without saving its contents or acknowledging it as applied. SSID, VLAN, radio and switch writes have no code path in this release.
 
 1. Capture representative controller pushes in the isolated lab, then replace SSIDs, PSKs, auth keys and MACs with synthetic values for fixtures. Read `network.wireless status` and hostapd status through ubus. Pair the 2.4 GHz and 5 GHz radio identities to local UCI names and use swconfig port labels from the actual board configuration. Keep the management bridge, uplink, PVID, Dropbear, and recovery paths outside the managed set.
@@ -183,7 +185,7 @@ set to channel 1 at 20 MHz and channel 36 at 80 MHz. The authenticated push
 then requested fixed channels 1 and 36, but its 5 GHz mode was still
 `11naht40`. The running PHY remained VHT80. The push also supplied no
 numbered WLAN definitions and still requested a DHCP management interface
-while OpenWrt uses static management at 192.168.1.240/24. This comparison is
+while OpenWrt uses static management at 192.0.2.240/24. This comparison is
 not a no-op. The agent did not acknowledge the new push. Network, wireless
 and UniCube configuration checksums matched before and after the comparison.
 
@@ -196,7 +198,7 @@ configuration whose effects were verified on the AP.
 ### Static management comparison and 5 GHz capability correction
 
 The owner set static management in UniFi. The authenticated push then
-described 192.168.1.240/24 and the 192.168.1.254 default gateway, matching
+described 192.0.2.240/24 and the 192.0.2.254 default gateway, matching
 the physical OpenWrt AP. UniCube still does not apply management address
 changes. Read-only comparison is independent of that future feature.
 
@@ -331,7 +333,7 @@ not been deployed on the live AirCube.
 ### Live native SSID rename
 
 The owner's UniFi controller renamed the AirCube-only pilot to
-`UniCube AirCube Pilot Renamed`. The native guard verified the protected
+`the renamed test SSID`. The native guard verified the protected
 wired path and original radio interfaces during the rename window.
 Hostapd brought the renamed pilot up on the existing `br-lan`, and the
 agent acknowledged the verified WLAN change. UniFi showed the AirCube
@@ -359,7 +361,7 @@ provisioning without a site baseline remain follow-up work.
 
 ### Remaining provisioning guards
 
-The Bedroom AP live combined-channel push was rejected with Options Pilot
+The the test AP live combined-channel push was rejected with the options test WLAN
 active. The stored radio reference had five WLAN records, while the pilot
 reference had six and captured the pilot's original option values. The
 controller was restored to Auto on 2.4 GHz and channel 36 on 5 GHz. Wired

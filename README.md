@@ -19,7 +19,7 @@ Use OpenWrt sysupgrade for future UniCube upgrades. UniFi can display an AC In-W
 
 | Feature | Status | Scope and caveats |
 | --- | --- | --- |
-| UniFi adoption, enrollment, device name, reboot | Verified | Existing enrollment and rename persistence verified on Bedroom AP. Controller-requested reboot tested. |
+| UniFi adoption, enrollment, device name, reboot | Verified | Existing enrollment and rename persistence verified on the test AP. Controller-requested reboot tested. |
 | Management DHCP and static IPv4 | Verified | Earlier UniFi switching and rollback tests passed. DHCP is the intended default for new deployments. Existing static settings are preserved on upgrade. |
 | LED and Locate | Verified | Solid white, Locate blink, and controller LED off tested on hardware. |
 | Port Manager, uplink and wired clients | Verified | Negotiated speeds, read-only GbE uplink, parent switch/port and downstream clients verified on the mapped ports. |
