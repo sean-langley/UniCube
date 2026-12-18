@@ -37,9 +37,9 @@ program = r'''
 #define VLANS "switch.vlan.status=enabled\nswitch.vlan.1.id=1\nswitch.vlan.2.id=99\n"
 #define LAN2 "switch.vlan.1.port.2.mode=untagged\nswitch.vlan.2.port.2.mode=tagged\n"
 #define STATIC "dhcpc.status=enabled\nroute.1.status=enabled\nroute.1.devname=br0\n" \
-               "route.1.ip=0.0.0.0\nresolv.nameserver.2.ip=192.168.1.2\n" \
-               "netconf.1.ip=192.168.1.240\nnetconf.1.netmask=255.255.255.0\n" \
-               "route.1.gateway=192.168.1.1\nresolv.nameserver.1.ip=192.168.1.1\n"
+               "route.1.ip=0.0.0.0\nresolv.nameserver.2.ip=192.0.2.2\n" \
+               "netconf.1.ip=192.0.2.240\nnetconf.1.netmask=255.255.255.0\n" \
+               "route.1.gateway=192.0.2.1\nresolv.nameserver.1.ip=192.0.2.1\n"
 #define DHCP "netconf.1.ip=0.0.0.0\ndhcpc.status=enabled\ndhcpc.1.status=enabled\n" \
              "dhcpc.1.devname=br0\nresolv.nameserver.1.status=disabled\n" \
              "resolv.nameserver.2.status=disabled\n"
@@ -51,7 +51,7 @@ static const char *const static_keys[] = {
 static bool static_values(const char *a, const char *b, char values[5][16])
 {
     (void)a; (void)values;
-    return strstr(b, "netconf.1.ip=192.168.1.240") != NULL;
+    return strstr(b, "netconf.1.ip=192.0.2.240") != NULL;
 }
 
 static bool management_lock_plan(const char *incoming, const struct uc_lock_delta *delta,
@@ -193,7 +193,7 @@ int main(void)
     assert(!dhcp_port_scope("/baseline", WLAN ACL DHCP VLANS LAN2
                            "dhcpc.1.devname=br0\n", "", profile, &change, &from_static, NULL, 0));
     assert(!dhcp_port_scope("/baseline", WLAN ACL DHCP VLANS LAN2
-                           "route.1.gateway=192.168.1.1\n", "", profile, &change, &from_static, NULL, 0));
+                           "route.1.gateway=192.0.2.1\n", "", profile, &change, &from_static, NULL, 0));
     assert(!dhcp_port_scope("/baseline", "aaa.1.ssid=Other\n" ACL DHCP VLANS LAN2,
                            "", profile, &change, &from_static, NULL, 0));
     live_acls = false;
