@@ -3,9 +3,9 @@
 r24 brings the tested radio provisioning changes and pilot Wi-Fi options into the full airCube AC image. UniCube presents as an AC In-Wall for the closest fit to its switch ports.
 
 - The 2.4 GHz radio supports Auto and channels 1, 6, and 11 at 20 MHz in the validated scope. The 5 GHz path supports channels 36 and 44, widths of 40 and 80 MHz, and Auto or 12 dBm transmit power in the validated scope. The agent serializes radio restarts and checks the approved Wi-Fi inventory before acknowledging a change. A forced 5 GHz apply failure restored the previous settings.
-- On the Bedroom AP-only WPA2 pilot, UniFi applied hidden SSID, DTIM, U-APSD, and optional PMF. A client negotiated PMF, and a forced replacement failure restored the previous pilot settings.
+- On the single-AP WPA2 pilot, UniFi applied hidden SSID, DTIM, U-APSD, and optional PMF. A client negotiated PMF, and a forced replacement failure restored the previous pilot settings.
 - The patched hostapd supports a local per-SSID association threshold. On the pilot, a client measured at −51 dBm connected with the threshold at −75 dBm and was rejected at −20 dBm. It reconnected after restoration to −75 dBm. UniFi's radio-wide Minimum RSSI control is separate.
-- The full image was flashed over wired SSH. Bedroom AP returned Online with its existing enrollment and all three production SSIDs. The pilot returned with its saved threshold. Port Manager showed the read-only GbE uplink to the upstream switch.
+- The full image was flashed over wired SSH. The test AP returned Online with its existing enrollment and all three production SSIDs. The pilot returned with its saved threshold. Port Manager showed the read-only GbE uplink to the upstream switch.
 
 ## Current limits
 
