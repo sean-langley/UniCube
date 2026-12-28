@@ -85,6 +85,7 @@ bool uc_wlan_create_identity(const char *config, const char *ssid,
                              char id[25], char key[65]);
 
 struct uc_wlan_create {
+    unsigned vid; /* Zero selects the native LAN. */
     struct uc_wlan_edit edit;
     char section[32], key[65], isolation_id[25];
     struct uc_wlan_enterprise enterprise;

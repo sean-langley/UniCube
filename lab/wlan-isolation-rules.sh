@@ -1,14 +1,14 @@
 #!/bin/sh
-# Each input row is a WLAN group ID and one live BSS on br-lan.
+# Each input row is a WLAN group ID and one live BSS on its configured bridge.
 # The caller supplies the full desired set, including any unaffected WLANs.
 set -eu
+. /usr/libexec/unicube-lab/wlan-bridge.sh
 case "${1:-}:$#" in
     check:1|apply:1) mode=$1 ;;
     restore:2) mode=apply ;;
     *) exit 2 ;;
 esac
 table=unicube_wlan_isolation
-bridge=/sys/class/net/br-lan/brif
 umask 077
 work=$(mktemp -d /tmp/unicube-isolation.XXXXXX)
 trap 'rm -f "$work/sections" "$work/inventory" "$work/groups" "$work/rules" "$work/live" "$work/expected"; rmdir "$work"' EXIT
@@ -41,7 +41,7 @@ awk '
     {print tolower($1), $2}
 ' >"$work/groups"
 while read -r group iface; do
-    [ -L "$bridge/$iface" ] || exit 1
+    wlan_bridge_member "$iface" || exit 1
 done <"$work/groups"
 
 {

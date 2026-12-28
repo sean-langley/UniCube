@@ -1,4 +1,4 @@
-# UniCube v0.3.34
+# UniCube v0.3.34-r3
 
 UniCube brings UniFi management to the Ubiquiti airCube AC running OpenWrt. It uses a small native C agent and presents the device to UniFi Network as an **AC In-Wall (UAP-AC-IW)**. That model gives the closest match to the usable Ethernet layout and lets the airCube sit alongside genuine UniFi APs in the same site.
 

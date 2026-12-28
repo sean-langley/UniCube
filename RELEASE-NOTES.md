@@ -1,11 +1,11 @@
-# UniCube v0.3.34
+# UniCube v0.3.34-r3
 
-This stable airCube AC release improves recovery when the UniCube agent restarts during a management change. The agent checks for interrupted confirmation at startup, and rollback waits for Wi-Fi readiness before restoring the switch profile. An airCube AC boot setting disables fragmentation-related memory watermark boosting and retains OpenWrt’s 8 MiB base reserve.
+The airCube AC can now apply a UniFi SSID to a preconfigured static VLAN bridge. The agent validates the controller's tagged Ethernet records, checks the live CPU and uplink tags, installs the VLAN ingress filters, and verifies the wireless interface joined the requested bridge before acknowledging the change.
 
-## Verified on airCube AC
+Configure the OpenWrt network `ucv<VID>` with protocol `none` on `br-ucv<VID>` and a tagged `eth0.<VID>` member. On the supported airCube AC layout, switch ports 0 and 2 carry the tag. The upstream switch must carry the same VLAN. See the [compatibility matrix](docs/compatibility.md).
 
-- The release image passed a settings-preserving wired sysupgrade. The access point returned Online with its static management settings, enrollment, wired SSH, full-duplex GbE, existing SSIDs, and client locks.
-- A live UniFi push acquired a temporary DHCP lease, applied a tagged LAN profile, and added deny entries for a disposable client. A temporary test hook restarted the installed agent before commit. On the corrected run, the first recovery attempt restored static IPv4, the default LAN 2 profile, and the original deny lists. UniFi never acknowledged the interrupted push. The kernel logged no out-of-memory kill.
-- The initial installed run also withheld acknowledgment and logged no out-of-memory kill. It needed a rollback retry after a Wi-Fi status timeout. The successful rerun used the same firmware with a corrected test hook that released the journal lock promptly.
+The release targets the **Ubiquiti airCube AC running OpenWrt 25.12.6**. The published image retains the v0.3.34 kernel and drivers and includes the r3 package. Use a wired connection and a settings-preserving sysupgrade after backing up the device.
 
-Use the sysupgrade image on an **airCube AC already running OpenWrt**. [Compatibility matrix](https://github.com/sean-langley/UniCube/blob/v0.3.34/docs/compatibility.md)
+## Hardware validation
+
+A live airCube AC received a settings-preserving r2 flash followed by the signed r3 package update. UniFi Network 11.1.65 provisioned a 2.4 GHz SSID on VLAN 6 and reported the AP Online. A wireless client associated and received a continuous stream across the tagged uplink. The agent and VLAN guard files in the consolidated r3 image matched the running files. A separate flash and boot of the consolidated image remain untested.

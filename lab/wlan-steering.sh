@@ -1,6 +1,7 @@
 #!/bin/sh
 # The WLAN transaction provides complete interface pairs from its live inventory.
 set -eu
+. /usr/libexec/unicube-lab/wlan-bridge.sh
 [ "$#" -ge 1 ]
 action=$1
 case "$action" in
@@ -38,7 +39,7 @@ members=$(awk '
     {printf "%s%s %s", (NR==1 ? "" : " "), $1, $2}
 ')
 for iface in $members; do
-    [ -L "/sys/class/net/br-lan/brif/$iface" ]
+    wlan_bridge_member "$iface"
     ubus -t 4 call "hostapd.$iface" get_status >"$work/status"
     [ "$(jsonfilter -i "$work/status" -e '@.status')" = ENABLED ]
     if [ -n "$inventory" ]; then

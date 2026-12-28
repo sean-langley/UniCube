@@ -23,6 +23,7 @@ This matrix covers UniCube on the airCube AC. **Verified** means the listed beha
 
 | Feature | Status | Scope and caveats |
 | --- | --- | --- |
+| Static tagged WLAN bridges (airCube AC) | Partial | A controller bridge named `br0.<VID>` or `br<VID>` with a matching enabled `eth0.<VID>` uplink can back a new SSID. Preconfigure the OpenWrt unmanaged network `ucv<VID>` on bridge `br-ucv<VID>` and tag the CPU and designated uplink (switch ports 0 and 2). The WLAN transaction checks this path before applying and verifies the new BSS on that bridge after reload. UniFi’s paired Ethernet rows describe the emulated AC In-Wall. The airCube carries the tag over its designated uplink and installs the controller’s VLAN admission filters before enabling the BSS. VLAN 6 on 2.4 GHz passed live association and forwarding on Network 11.1.65. |
 | WLAN creation, rename, pause, resume and removal | Partial | Single-band, dual-band and multi-SSID pushes passed. Some combinations remain unverified. Removal is guarded when it would renumber surviving interfaces or conflict with saved client locks. |
 | WPA2 Personal, WPA3 Personal and mixed WPA2/WPA3 | Verified | WPA2-PSK and SAE handshakes passed on both bands, including both authentication paths in mixed mode. WPA3-only uses required PMF. |
 | Enterprise and external RADIUS | Partial | EAP-TLS passed on both bands. UniFi-driven creation, removal, security changes and in-place RADIUS endpoint edits have selected coverage. Broader endpoint and accounting combinations remain unverified. |

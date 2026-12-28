@@ -34,6 +34,7 @@ metadata="$root/lib/apk/packages"
 install -D -m 755 unicube "$root/usr/sbin/unicube"
 install -D -m 755 "$source_dir/openwrt/files/unicube.init" "$root/etc/init.d/unicube"
 install -D -m 755 "$source_dir/openwrt/files/unicube-aircube-memory.init" "$root/etc/init.d/unicube-aircube-memory"
+install -D -m 755 "$source_dir/openwrt/files/unicube-vlan-guards.init" "$root/etc/init.d/unicube-vlan-guards"
 install -D -m 755 "$source_dir/openwrt/files/unicube-isolation.init" "$root/etc/init.d/unicube-isolation"
 install -D -m 755 "$source_dir/openwrt/files/unicube-steering.init" "$root/etc/init.d/unicube-steering"
 install -D -m 755 "$source_dir/openwrt/files/unicube-options-replay.init" "$root/etc/init.d/unicube-options-replay"
@@ -42,7 +43,7 @@ install -D -m 755 "$source_dir/openwrt/files/unicube-port-profiles.init" "$root/
 install -D -m 600 "$source_dir/openwrt/files/unicube.config" "$root/etc/config/unicube"
 install -D -m 644 "$source_dir/openwrt/files/keep-unicube" "$root/lib/upgrade/keep.d/unicube"
 install -D -m 755 "$source_dir/lab/unicube-isolated-wlan.init" "$root/etc/init.d/unicube-isolated-wlan"
-for script in isolated-wlan.sh managed-wlan.sh restore-isolated-wlan.sh wlan-state.sh native-wlan.sh native-add-wlan.sh native-dual-wlan.sh second-security.sh attest-five-wlans.sh management-dispatch.sh management-rollback.sh vlan99-trial.sh port-profiles.sh radio40-trial.sh power12-trial.sh channel44-trial.sh channel6-trial.sh radio5-apply.sh wlan-edit-apply.sh wlan-isolation-rules.sh wlan-steering.sh lock-ap-live.sh lock-ap-state.sh; do
+for script in isolated-wlan.sh managed-wlan.sh restore-isolated-wlan.sh wlan-state.sh native-wlan.sh native-add-wlan.sh native-dual-wlan.sh second-security.sh wlan-bridge.sh attest-five-wlans.sh management-dispatch.sh management-rollback.sh vlan99-trial.sh port-profiles.sh radio40-trial.sh power12-trial.sh channel44-trial.sh channel6-trial.sh radio5-apply.sh wlan-edit-apply.sh wlan-isolation-rules.sh wlan-steering.sh lock-ap-live.sh lock-ap-state.sh; do
     install -D -m 755 "$source_dir/lab/$script" "$root/usr/libexec/unicube-lab/$script"
 done
 mkdir -p "$metadata"

@@ -86,6 +86,57 @@ static bool check_existing_rates(bool five_ghz, const struct uc_wlan_edit *rates
 int main(void)
 {
     struct uc_wlan_create plans[UC_MAX_WLANS];
+    /* Bridge table row 2 serves VLAN 6. Test both first and subsequent
+     * SSIDs on the bridge, including reversal of the controller push. */
+    const char *topology = "bridge.2.devname=br6\nbridge.2.port.1.devname=eth0.6\n"
+                           "vlan.1.devname=eth0\nvlan.1.id=6\nvlan.1.status=enabled\n";
+    char tagged[16384], existing[8192];
+    snprintf(existing, sizeof(existing), "%svlan.status=enabled\n%s", BASE, topology);
+    snprintf(tagged, sizeof(tagged), "%s%s", existing,
+             RECORDS(2, "Audio", "102", "wifi0", 1, 2, "300", 3, 4, "0x2000"));
+    char *aaa_bridge = strstr(tagged, "aaa.2.br.devname=br0");
+    char *port_bridge = strstr(tagged, "bridge.1.port.2.devname=ath2");
+    assert(aaa_bridge && port_bridge);
+    aaa_bridge[strlen("aaa.2.br.devname=br")] = '6';
+    port_bridge[strlen("bridge.")] = '2';
+    assert(uc_wlan_plan_create(existing, tagged, plans) == 1 && plans[0].vid == 6);
+    assert(uc_wlan_plan_create(BASE "vlan.status=disabled\n", tagged, plans) == 1 && plans[0].vid == 6);
+    struct uc_wlan_remove tagged_removed[UC_MAX_WLANS];
+    assert(uc_wlan_plan_remove(tagged, BASE "vlan.status=disabled\n", tagged_removed) == 1);
+    /* Network 11 emits both emulated Ethernet members and no per-tag
+     * status fields. Only the independently attested uplink is physical. */
+    const char *live_topology =
+        "bridge.2.devname=br0.6\nbridge.2.port.2.devname=eth0.6\n"
+        "bridge.2.port.3.devname=eth1.6\nvlan.1.devname=eth0\nvlan.1.id=6\n"
+        "vlan.2.devname=eth1\nvlan.2.id=6\nnetconf.10.devname=br0.6\n"
+        "netconf.10.status=enabled\nnetconf.10.ip=0.0.0.0\n"
+        "netconf.10.autoip.status=disabled\nnetconf.10.up=enabled\n";
+    char real_push[16384];
+    snprintf(real_push, sizeof(real_push), "%svlan.status=enabled\n%s%s", BASE, live_topology,
+             RECORDS(2, "Audio", "102", "wifi0", 1, 2, "300", 3, 4, "0x2000"));
+    char *br = strstr(real_push, "aaa.2.br.devname=br0") + strlen("aaa.2.br.devname=br0");
+    memmove(br + 2, br, strlen(br) + 1);
+    memcpy(br, ".6", 2);
+    char *member = strstr(real_push, "bridge.1.port.2.devname=ath2");
+    member[strlen("bridge.")] = '2';
+    member[strlen("bridge.2.port.")] = '1';
+    strcat(real_push, "ebtables.13.cmd=-t broute -A BROUTING -i ath2 -p 802_1Q -j DROP\n"
+                      "ebtables.14.cmd=-t broute -A BROUTING --vlan-id 6 -p 802_1Q -j DROP\n");
+    assert(uc_wlan_plan_create(BASE "vlan.status=disabled\n", real_push, plans) == 1 && plans[0].vid == 6);
+    assert(uc_wlan_plan_remove(real_push, BASE "vlan.status=disabled\n", tagged_removed) == 1);
+    char *peer = strstr(real_push, "vlan.2.id=6") + strlen("vlan.2.id=");
+    *peer = '7';
+    assert(!uc_wlan_plan_create(BASE "vlan.status=disabled\n", real_push, plans));
+    port_bridge[strlen("bridge.")] = '1';
+    assert(!uc_wlan_plan_create(existing, tagged, plans));
+    port_bridge[strlen("bridge.")] = '2';
+    char *uplink = strstr(tagged, "devname=eth0.6");
+    assert(uplink);
+    uplink[strlen("devname=eth0.")] = '7';
+    assert(!uc_wlan_plan_create(existing, tagged, plans));
+    uplink[strlen("devname=eth0.")] = '6';
+    strcat(tagged, "unrelated.setting=changed\n");
+    assert(!uc_wlan_plan_create(BASE "vlan.status=disabled\n", tagged, plans));
     const char *locked = BASE ACL_HEADER ACL_ENTRY(1, "02:00:00:00:00:01")
                          ACL_ENTRY(2, "02:00:00:00:00:02");
     const char *reordered = BASE ENTERPRISE_BANDS ACL_HEADER

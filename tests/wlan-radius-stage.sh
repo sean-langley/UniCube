@@ -75,7 +75,9 @@ restart() { cp "$work/live" "$work/hostapd-phy1.conf"; }
 apply_isolation() { cmp -s "$1" "$work/interfaces"; }
 apply_steering() { cmp -s "$1" "$work/interfaces"; }
 wait_live() { cmp -s "$work/expected-interfaces" "$1"; }
+wlan_vlan_guards() { :; }
 replay_existing_locks() { :; }
+replay_5g_beacons() { :; }
 restore_pilot() { :; }
 attest=true
 printf '%s\n' 'original wireless settings' >"$work/wireless"

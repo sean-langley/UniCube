@@ -1320,17 +1320,75 @@ static bool matches_creation_default(const char *line, size_t n, const char *wla
     return false;
 }
 
+/* A bridge table index is not a VLAN ID. Require the selected bridge to
+ * contain the matching tagged Ethernet uplink before selecting a network. */
+static bool creation_bridge(const char *config, const char *aaa, unsigned *row, unsigned *vid)
+{
+    char name[16];
+    *row = 1;
+    *vid = 0;
+    if (!get(config, aaa, "br.devname", name, sizeof(name)))
+        return false;
+    if (!strcmp(name, "br0"))
+        return true;
+    bool dotted = !strncmp(name, "br0.", 4);
+    const char *digits = name + (dotted ? 4 : 2);
+    if (strncmp(name, "br", 2) || *digits < '1' || *digits > '9' ||
+        strlen(digits) > 4 || strspn(digits, "0123456789") != strlen(digits))
+        return false;
+    *vid = (unsigned)strtoul(digits, NULL, 10);
+    if (*vid < 2 || *vid > 4094 || !equals(config, "vlan", "status", "enabled"))
+        return false;
+    char uplink[16];
+    snprintf(uplink, sizeof(uplink), "eth0.%u", *vid);
+    char second[16];
+    snprintf(second, sizeof(second), "eth1.%u", *vid);
+    unsigned bridges = 0, uplinks = 0, second_ports = 0;
+    for (unsigned b = 2; b <= 32; b++) {
+        char key[40];
+        snprintf(key, sizeof(key), "bridge.%u", b);
+        if (!equals(config, key, "devname", name))
+            continue;
+        bridges++;
+        *row = b;
+        for (unsigned p = 1; p <= 32; p++) {
+            snprintf(key, sizeof(key), "bridge.%u.port.%u", b, p);
+            if (equals(config, key, "devname", uplink))
+                uplinks++;
+            if (equals(config, key, "devname", second))
+                second_ports++;
+        }
+    }
+    unsigned tags = 0, second_tags = 0;
+    for (unsigned i = 1; i <= 32; i++) {
+        char key[24];
+        snprintf(key, sizeof(key), "vlan.%u", i);
+        bool primary = equals(config, key, "devname", "eth0");
+        bool secondary = dotted && equals(config, key, "devname", "eth1");
+        if ((primary || secondary) && equals(config, key, "id", digits)) {
+            if ((!dotted || field_count(config, key, "status")) && !equals(config, key, "status", "enabled"))
+                return false;
+            tags += primary;
+            second_tags += secondary;
+        }
+    }
+    return bridges == 1 && uplinks == 1 && tags == 1 &&
+           second_ports == (unsigned)dotted && second_tags == (unsigned)dotted;
+}
+
 static bool create_identity(const char *config, const char *ssid,
                              const char *band, struct uc_wlan_edit *edit,
-                             char id[25], char key[65], struct uc_wlan_enterprise *enterprise)
+                             char id[25], char key[65], struct uc_wlan_enterprise *enterprise,
+                             unsigned *bridge, unsigned *vid)
 {
     char wlan[24], aaa[24], device[24];
     if ((strcmp(band, "wifi0") && strcmp(band, "wifi1")) ||
         !find_wlan(config, ssid, band, wlan, aaa) ||
-        !uc_wlan_identity(config, ssid, band, device, id) || !*id)
+        !uc_wlan_identity(config, ssid, band, device, id) || !*id ||
+        !creation_bridge(config, aaa, bridge, vid) || (*vid && !enterprise))
         return false;
     const struct { const char *row, *field, *value; } required[] = {
-        {wlan, "mode", "master"}, {aaa, "id", id}, {aaa, "br.devname", "br0"},
+        {wlan, "mode", "master"}, {aaa, "id", id},
         {"bridge.1", "devname", "br0"}, {wlan, "is_guest", "false"},
         {aaa, "is_guest", "false"},
     };
@@ -1403,7 +1461,7 @@ static bool create_identity(const char *config, const char *ssid,
     unsigned memberships = 0;
     for (unsigned port = 1; port <= 32; port++) {
         char row[32];
-        snprintf(row, sizeof(row), "bridge.1.port.%u", port);
+        snprintf(row, sizeof(row), "bridge.%u.port.%u", *bridge, port);
         if (equals(config, row, "devname", device))
             memberships++;
     }
@@ -1422,7 +1480,8 @@ bool uc_wlan_create_identity(const char *config, const char *ssid,
                              const char *band, struct uc_wlan_edit *edit,
                              char id[25], char key[65])
 {
-    return create_identity(config, ssid, band, edit, id, key, NULL);
+    unsigned bridge, vid;
+    return create_identity(config, ssid, band, edit, id, key, NULL, &bridge, &vid);
 }
 
 /* UniFi can reuse numeric row slots when inserting a WLAN. Compare
@@ -1534,9 +1593,10 @@ static bool filter_new_wlan(const char *incoming, const char *input, char *filte
     plan->enterprise.auth_count = 0;
     const char *band = added->five_ghz ? "wifi1" : "wifi0";
     char wlan[24], aaa[24], id[25];
+    unsigned bridge;
     if (!find_wlan(incoming, added->ssid, band, wlan, aaa) ||
         !create_identity(incoming, added->ssid, band, &plan->edit, id, plan->key,
-                         &plan->enterprise)) {
+                         &plan->enterprise, &bridge, &plan->vid)) {
         fputs("UniCube WLAN creation: identity, security or bridge dependency failed\n", stderr);
         return false;
     }
@@ -1635,7 +1695,12 @@ static bool filter_new_wlan(const char *incoming, const char *input, char *filte
     for (size_t i = 0; i < sizeof(qos_seen) / sizeof(*qos_seen); i++)
         if (qos_rule_len[i] < 0 || (size_t)qos_rule_len[i] >= sizeof(qos_rules[i]))
             return false;
+    char tagged_guard[96];
+    snprintf(tagged_guard, sizeof(tagged_guard),
+             "-t broute -A BROUTING -i %s -p 802_1Q -j DROP", added->name);
     char *out = filtered;
+    char prefix[32];
+    size_t prefix_len = (size_t)snprintf(prefix, sizeof(prefix), "bridge.%u.port.", bridge);
     bool bridge_seen = false;
     for (const char *line = input; *line;) {
         size_t n = strcspn(line, "\n"), record = n + (line[n] == '\n');
@@ -1651,6 +1716,17 @@ static bool filter_new_wlan(const char *incoming, const char *input, char *filte
             continue;
         }
         const char *eq = memchr(line, '=', n);
+        if (plan->vid && eq && !strncmp(line, "ebtables.", 9)) {
+            const char *index = line + 9;
+            size_t digits = strspn(index, "0123456789");
+            if (digits && digits <= 3 && eq == index + digits + 4 &&
+                !memcmp(index + digits, ".cmd", 4) &&
+                (size_t)(line+n-eq-1) == strlen(tagged_guard) &&
+                !memcmp(eq+1, tagged_guard, strlen(tagged_guard))) {
+                line += record;
+                continue;
+            }
+        }
         if (editable_field(line, n, wlan, wireless) ||
             (plan->enterprise.auth_count &&
              (editable_field(line, n, aaa, (const char *const[]){"auth_cache", "dynamic_vlan", "hs20.status", "wpa3.enhanced_192", NULL}) ||
@@ -1685,10 +1761,9 @@ static bool filter_new_wlan(const char *incoming, const char *input, char *filte
                 continue;
             }
         }
-        static const char prefix[] = "bridge.1.port.";
         static const char suffix[] = ".devname";
-        if (eq && n > sizeof(prefix) && !strncmp(line, prefix, sizeof(prefix) - 1)) {
-            const char *idx = line + sizeof(prefix) - 1;
+        if (eq && n > prefix_len && !strncmp(line, prefix, prefix_len)) {
+            const char *idx = line + prefix_len;
             size_t digits = strspn(idx, "0123456789");
             if (digits && eq == idx + digits + sizeof(suffix) - 1 &&
                 !memcmp(idx + digits, suffix, sizeof(suffix) - 1) &&
@@ -1724,6 +1799,123 @@ static bool filter_new_wlan(const char *incoming, const char *input, char *filte
     plan->five_ghz = added->five_ghz;
     snprintf(plan->section, sizeof(plan->section), "uc_%s_%c", id, plan->five_ghz ? '5' : '2');
     return valid;
+}
+
+/* Remove only verified, newly introduced topology records for this VID
+ * from the comparison. The apply helper independently attests the live path.
+ * Unknown fields and changes to existing topology remain in the comparison. */
+static void omit_matching_line(char *config, const char *target)
+{
+    size_t size = strlen(target);
+    for (char *line = config; *line;) {
+        size_t n = strcspn(line, "\n");
+        if (n == size && !memcmp(line, target, size)) {
+            memmove(line, line + n + (line[n] == '\n'), strlen(line + n + (line[n] == '\n')) + 1);
+            return;
+        }
+        line += n + (line[n] == '\n');
+    }
+}
+
+static bool project_vlan_topology(const char *current, const char *incoming,
+                                  char *remaining, unsigned vid)
+{
+    char bridge[20], uplink[20], second[20], id[12], row[48], line[96];
+    snprintf(id, sizeof(id), "%u", vid);
+    snprintf(bridge, sizeof(bridge), "br0.%u", vid);
+    bool dotted = false;
+    for (unsigned i = 2; i <= 32; i++) {
+        snprintf(row, sizeof(row), "bridge.%u", i);
+        dotted |= equals(incoming, row, "devname", bridge);
+    }
+    if (!dotted)
+        snprintf(bridge, sizeof(bridge), "br%u", vid);
+    snprintf(second, sizeof(second), "eth1.%u", vid);
+    snprintf(uplink, sizeof(uplink), "eth0.%u", vid);
+    for (unsigned i = 1; i <= 32; i++) {
+        snprintf(row, sizeof(row), "bridge.%u", i);
+        if (equals(incoming, row, "devname", bridge) && !field_count(current, row, "devname")) {
+            snprintf(line, sizeof(line), "%s.devname=%s", row, bridge);
+            omit_matching_line(remaining, line);
+            snprintf(line, sizeof(line), "%s.fd=1", row);
+            omit_matching_line(remaining, line);
+            snprintf(line, sizeof(line), "%s.stp.status=disabled", row);
+            omit_matching_line(remaining, line);
+            for (unsigned p = 1; p <= 32; p++) {
+                snprintf(line, sizeof(line), "%s.port.%u.devname=%s", row, p, uplink);
+                omit_matching_line(remaining, line);
+                if (dotted) {
+                    snprintf(line, sizeof(line), "%s.port.%u.devname=%s", row, p, second);
+                    omit_matching_line(remaining, line);
+                }
+            }
+        }
+        /* A new tagged device can reuse an old netconf index. Match the
+         * identity across both inventories, not the controller's row number. */
+        snprintf(row, sizeof(row), "netconf.%u", i);
+        char dev[24];
+        if (dotted && get(incoming, row, "devname", dev, sizeof(dev)) &&
+            (!strcmp(dev, bridge) || !strcmp(dev, uplink) || !strcmp(dev, second))) {
+            bool existed = false;
+            for (unsigned j = 1; j <= 32; j++) {
+                char prior[24];
+                snprintf(prior, sizeof(prior), "netconf.%u", j);
+                existed |= equals(current, prior, "devname", dev);
+            }
+            if (!existed) {
+                const char *fields[] = {"status=enabled", "ip=0.0.0.0", "autoip.status=disabled", "up=enabled"};
+                snprintf(line, sizeof(line), "%s.devname=%s", row, dev);
+                omit_matching_line(remaining, line);
+                for (size_t j = 0; j < sizeof(fields)/sizeof(fields[0]); j++) {
+                    snprintf(line, sizeof(line), "%s.%s", row, fields[j]);
+                    omit_matching_line(remaining, line);
+                }
+            }
+        }
+        snprintf(row, sizeof(row), "vlan.%u", i);
+        const char *port = dotted && equals(incoming, row, "devname", "eth1") ? "eth1" : "eth0";
+        if (!equals(incoming, row, "id", id) || !equals(incoming, row, "devname", port) ||
+            field_count(current, row, "id"))
+            continue;
+        snprintf(line, sizeof(line), "%s.devname=%s", row, port);
+        omit_matching_line(remaining, line);
+        snprintf(line, sizeof(line), "%s.id=%s", row, id);
+        omit_matching_line(remaining, line);
+        snprintf(line, sizeof(line), "%s.status=enabled", row);
+        omit_matching_line(remaining, line);
+    }
+    /* Each VLAN contributes one generated rule regardless of BSS count. */
+    char rule[80];
+    snprintf(rule, sizeof(rule), "-t broute -A BROUTING --vlan-id %u -p 802_1Q -j DROP", vid);
+    bool existing_guard = false;
+    for (unsigned i = 1; i <= 128; i++) {
+        snprintf(row, sizeof(row), "ebtables.%u", i);
+        existing_guard |= equals(current, row, "cmd", rule);
+    }
+    if (!existing_guard) {
+        for (unsigned i = 1; i <= 128; i++) {
+            snprintf(line, sizeof(line), "ebtables.%u.cmd=%s", i, rule);
+            omit_matching_line(remaining, line);
+        }
+    }
+    if (equals(current, "vlan", "status", "disabled") && equals(incoming, "vlan", "status", "enabled")) {
+        /* Never enable dormant definitions from an older configuration. */
+        for (const char *line = current; *line;) {
+            size_t n = strcspn(line, "\n");
+            if (!strncmp(line, "vlan.", 5) && strncmp(line, "vlan.status=", 12))
+                return false;
+            line += n + (line[n] == '\n');
+        }
+        if (equals(remaining, "vlan", "status", "enabled")) {
+            omit_matching_line(remaining, "vlan.status=enabled");
+            /* At least one WLAN record has already been removed. */
+            size_t n = strlen(remaining);
+            if (n && remaining[n - 1] != '\n')
+                strcat(remaining, "\n");
+            strcat(remaining, "vlan.status=disabled\n");
+        }
+    }
+    return true;
 }
 
 static size_t plan_wlan_creation(const char *current, const char *incoming,
@@ -1797,6 +1989,15 @@ static size_t plan_wlan_creation(const char *current, const char *incoming,
     }
     if (count != b - a)
         goto rejected;
+
+    for (size_t i = 0; i < count; i++) {
+        bool seen = false;
+        for (size_t j = 0; j < i; j++)
+            seen |= plans[i].vid == plans[j].vid;
+        if (plans[i].vid && !seen &&
+            !project_vlan_topology(current, incoming, remaining, plans[i].vid))
+            goto rejected;
+    }
 
     /* Identify which AAA rows remain after dependency filtering, without
      * exposing SSIDs, credentials or client addresses. */

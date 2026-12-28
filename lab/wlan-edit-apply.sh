@@ -1,6 +1,7 @@
 #!/bin/sh
 # Apply an already validated set of changes to existing production BSSes.
 set -eu
+. /usr/libexec/unicube-lab/wlan-bridge.sh
 umask 077
 root=/etc/unicube/wireless-cutover
 lib=/usr/libexec/unicube-lab
@@ -225,13 +226,13 @@ live() {
         sort | cmp -s "$1" - || { live_failure=inventory; return 1; }
     sha256sum -c "$root/protected.sha" >/dev/null || { live_failure=protected_settings; return 1; }
     while read -r iface ssid; do
-        [ -L "/sys/class/net/br-lan/brif/$iface" ] || { live_failure="bridge membership on $iface"; return 1; }
+        wlan_bridge_member "$iface" || { live_failure="bridge membership on $iface"; return 1; }
         ubus -t 2 call "hostapd.$iface" get_status |
             jsonfilter -e '@.status' 2>/dev/null | grep -qx ENABLED || { live_failure="hostapd status on $iface"; return 1; }
     done <"$1"
     while IFS='|' read -r iface mode pmf; do
         mode_values "$mode" "$pmf" || return 1
-        [ -L "/sys/class/net/br-lan/brif/$iface" ] || { live_failure="bridge membership on $iface"; return 1; }
+        wlan_bridge_member "$iface" || { live_failure="bridge membership on $iface"; return 1; }
         hostapd_cli -i "$iface" get_config |
             sed -n 's/^key_mgmt=//p' | grep -Eq "$akm" || { live_failure="authentication on $iface"; return 1; }
         awk -F= -v iface="$iface" -v pmf="$pmf" '
@@ -363,7 +364,7 @@ rollback() {
     cp -p "$work/wireless" /etc/config/wireless &&
     cp -p "$work/wireless" "$root/candidate/wireless" &&
     cp -p "$work/interfaces" "$root/interfaces" &&
-    restart && wait_live "$work/interfaces" "$work/old-live" &&
+    wlan_vlan_guards && restart && wait_live "$work/interfaces" "$work/old-live" &&
     replay_5g_beacons &&
     apply_isolation "$work/interfaces" &&
     apply_steering "$work/interfaces" &&
@@ -454,7 +455,13 @@ verify_edited_radius() {
 
 stage_creation() {
     # The caller passes the credential on stdin, never as a process argument.
-    IFS='|' read -r band section ssid mode pmf rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg deny_count isolation_id steering
+    IFS='|' read -r band section ssid mode pmf rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg deny_count isolation_id steering vid
+    network=lan
+    case "${vid:-0}" in
+        0) ;;
+        *) wlan_vlan_ready "$vid" || { echo "Tagged WLAN uplink is unavailable" >&2; exit 2; }
+           network="ucv$vid" ;;
+    esac
     case "$steering:$band" in
         :2g|:5g|0:2g|0:5g) ;;
         1:2g) [ -x "$lib/usteerd" ] ;;
@@ -569,7 +576,7 @@ stage_creation() {
         printf 'set wireless.%s=wifi-iface\n' "$section"
         printf "set wireless.%s.device='%s'\n" "$section" "$radio"
         printf "set wireless.%s.mode='ap'\n" "$section"
-        printf "set wireless.%s.network='lan'\n" "$section"
+        printf "set wireless.%s.network='%s'\n" "$section" "$network"
         printf "set wireless.%s.ssid='%s'\n" "$section" "$ssid"
         printf "set wireless.%s.encryption='%s'\n" "$section" "$encryption"
         printf "set wireless.%s.ieee80211w='%s'\n" "$section" "$pmf"
@@ -608,7 +615,7 @@ stage_creation() {
             printf "add_list wireless.%s.maclist='%s'\n" "$section" "$mac"
         done <"$deny_file"
     } >>"$work/create.batch"
-    printf '%s\n' "$iface|$rrm|$transition|$hidden|$uapsd|$dtim|$eapol|$rekey|$data_rate|$beacon_rate|$management_rate|$cck|$pureg|$beacon_override" >>"$work/created"
+    printf '%s\n' "$iface|$rrm|$transition|$hidden|$uapsd|$dtim|$eapol|$rekey|$data_rate|$beacon_rate|$management_rate|$cck|$pureg|$beacon_override|${vid:-0}" >>"$work/created"
     unset key quoted_key
 }
 
@@ -866,7 +873,11 @@ elif [ "$operation" = remove ]; then
         fi
         [ "$(uci -q get "wireless.$section")" = wifi-iface ]
         [ "$(uci -q get "wireless.$section.device")" = "$radio" ]
-        [ "$(uci -q get "wireless.$section.network")" = lan ]
+        case "$(uci -q get "wireless.$section.network")" in
+            lan) ;;
+            ucv*) wlan_bridge_member "$(uci -q get "wireless.$section.ifname")" ;;
+            *) exit 2 ;;
+        esac
         [ "$(uci -q get "wireless.$section.ssid")" = "$ssid" ]
         iface=$(awk -v phy="phy${radio#radio}-ap" -v ssid="$ssid" '
             index($1,phy)==1 && substr($0,length($1)+2)==ssid {print $1}' "$work/expected")
@@ -991,7 +1002,11 @@ else
         done
         [ -n "$section" ]
         stage="edit network on $band"
-        [ "$(uci -q get "wireless.$section.network")" = lan ]
+        case "$(uci -q get "wireless.$section.network")" in
+            lan) ;;
+            ucv*) wlan_bridge_member "$(uci -q get "wireless.$section.ifname")" ;;
+            *) exit 2 ;;
+        esac
         stage="edit saved encryption on $band"
         mode_values "$mode" "$pmf"
         [ "$(uci -q get "wireless.$section.encryption")" = "$encryption" ]
@@ -1064,13 +1079,19 @@ else
 fi
 stage=shared-radio-rates
 apply_shared_rates
+stage=tagged-wlan-guards
+wlan_vlan_guards
 stage=radio-reload
 restart
 stage=live-inventory-and-security
 wait_live "$work/expected" "$work/live"
 verify_edited_radius || { stage=${live_failure:-RADIUS verification}; exit 1; }
 if [ "$operation" = create ]; then
-    while IFS='|' read -r iface rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg beacon_override; do
+    while IFS='|' read -r iface rrm transition hidden uapsd dtim eapol rekey data_rate beacon_rate management_rate cck pureg beacon_override vid; do
+        if [ "$vid" != 0 ]; then
+            stage="live VLAN $vid membership on $iface"
+            wlan_vlan_ready "$vid" && [ -L "/sys/class/net/br-ucv$vid/brif/$iface" ] || exit 1
+        fi
         stage="live options on $iface"
         if [ -f "$work/radius.$iface" ]; then
             stage="live RADIUS settings on $iface"

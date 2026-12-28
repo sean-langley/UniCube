@@ -737,14 +737,14 @@ static bool run_wlan_edit(const struct uc_wlan_change *changes, size_t count,
         ok = fprintf(plan, "%zu\n", create_count) > 0;
     for (size_t i = 0; i < create_count && ok; i++) {
         const struct uc_wlan_create *create = &creates[i];
-        ok = fprintf(plan, "%s|%s|%s|%s|%d|%d|%d|%d|%d|%u|%u|%u|%u|%u|%u|%d|%d|%zu|%s|%d\n%s\n",
+        ok = fprintf(plan, "%s|%s|%s|%s|%d|%d|%d|%d|%d|%u|%u|%u|%u|%u|%u|%d|%d|%zu|%s|%d|%u\n%s\n",
                      create->five_ghz ? "5g" : "2g", create->section,
                      create->edit.ssid, create->edit.mode, create->edit.pmf, create->edit.rrm, create->edit.bss_transition,
                      create->edit.hidden, create->edit.uapsd,
                      create->edit.dtim, create->edit.eapol, create->edit.group_rekey,
                      create->edit.data_rate, create->edit.beacon_rate,
                      create->edit.management_rate, create->edit.cck_rates, create->edit.pureg || create->edit.cck_disabled, create->deny_count,
-                     create->isolation_id, create->steering, create->key) > 0;
+                     create->isolation_id, create->steering, create->vid, create->key) > 0;
         for (size_t j = 0; j < create->deny_count && ok; j++)
             ok = fprintf(plan, "%s\n", create->deny[j]) > 0;
         if (ok && create->enterprise.auth_count)
